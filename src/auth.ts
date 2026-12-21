@@ -1,0 +1,96 @@
+import { CanActivate, createParamDecorator, ExecutionContext, Injectable, SetMetadata } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Reflector } from '@nestjs/core';
+import { Role } from '@prisma/client';
+import { Request } from 'express';
+import { randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import { ApiError, Cache, Database, settings } from './common';
+import { ActorsInput } from './contracts';
+
+export interface Principal {
+  sub: string;
+  role: Role;
+  exp: number;
+}
+
+export const Public = () => SetMetadata('public', true);
+export const Roles = (...roles: Role[]) => SetMetadata('roles', roles);
+export const Limit = (name: string, limit: number) => SetMetadata('limit', { name, limit });
+export const Identity = createParamDecorator((_, context: ExecutionContext): Principal =>
+  context.switchToHttp().getRequest<Request & { principal: Principal }>().principal
+);
+
+const rateScript = `
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], 60) end
+return {count, redis.call('TTL', KEYS[1])}
+`;
+
+@Injectable()
+export class AccessGuard implements CanActivate {
+  constructor(private readonly jwt: JwtService, private readonly reflector: Reflector, private readonly cache: Cache) {}
+
+  async canActivate(context: ExecutionContext) {
+    const handler = context.getHandler();
+    const request = context.switchToHttp().getRequest<Request & { principal?: Principal }>();
+    if (!this.reflector.get<boolean>('public', handler)) {
+      const token = /^Bearer ([^\s]+)$/i.exec(request.headers.authorization ?? '')?.[1];
+      if (!token) throw new ApiError(401, 'UNAUTHORIZED', 'A bearer token is required');
+      try {
+        const principal = await this.jwt.verifyAsync<Principal>(token);
+        if (!Object.values(Role).includes(principal.role) || typeof principal.sub !== 'string' || !Number.isInteger(principal.exp)) {
+          throw new Error('Missing JWT claims');
+        }
+        request.principal = principal;
+      } catch {
+        throw new ApiError(401, 'UNAUTHORIZED', 'Invalid or expired bearer token');
+      }
+      const allowed = this.reflector.get<Role[]>('roles', handler);
+      if (allowed && !allowed.includes(request.principal.role)) throw new ApiError(403, 'FORBIDDEN', 'Role is not permitted');
+    }
+
+    const limit = this.reflector.get<{ name: string; limit: number }>('limit', handler);
+    if (limit) {
+      let rate: [number, number];
+      try {
+        const key = `tomato:rate:${limit.name}:${request.principal?.sub ?? request.ip}`;
+        rate = await this.cache.eval(rateScript, 1, key) as [number, number];
+      } catch {
+        throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'Retry in one second', 1);
+      }
+      if (rate[0] > limit.limit) throw new ApiError(429, 'RATE_LIMITED', 'Too many requests', Math.max(1, rate[1]));
+    }
+    return true;
+  }
+}
+
+@Injectable()
+export class ActorsService {
+  constructor(private readonly db: Database, private readonly jwt: JwtService) {}
+
+  async create(input: ActorsInput) {
+    const riders = Array.from({ length: input.riders }, () => ({ id: randomUUID(), role: Role.rider, capacity: input.rider_capacity }));
+    const restaurants = Array.from({ length: input.restaurants }, () => ({ id: randomUUID(), role: Role.restaurant, ...input.near }));
+    const customers = Array.from({ length: input.customers }, () => ({ id: randomUUID(), role: Role.customer }));
+    await this.db.actor.createMany({ data: [...riders, ...restaurants, ...customers] });
+
+    const tokens = <T extends { id: string; role: Role; capacity?: number }>(actors: T[]) =>
+      actors.map(({ id, role, capacity }) => ({ id, token: this.jwt.sign({ sub: id, role }), capacity }));
+    return { riders: tokens(riders), restaurants: tokens(restaurants), customers: tokens(customers) };
+  }
+
+  async adminLogin(password: string) {
+    const [salt, hash] = settings().adminPasswordHash.split('.');
+    if (!salt || !hash || !/^[a-f0-9]{32}$/.test(salt) || !/^[a-f0-9]{128}$/.test(hash)) {
+      throw new ApiError(401, 'UNAUTHORIZED', 'Invalid credentials');
+    }
+    const digest = await promisify(scrypt)(password, Buffer.from(salt, 'hex'), 64) as Buffer;
+    if (!timingSafeEqual(Buffer.from(hash, 'hex'), digest)) throw new ApiError(401, 'UNAUTHORIZED', 'Invalid credentials');
+    return { id: 'admin', token: this.jwt.sign({ sub: 'admin', role: Role.admin }) };
+  }
+}
+
+export function ownRider(principal: Principal, id: string) {
+  if (principal.sub !== id) throw new ApiError(403, 'FORBIDDEN', 'Rider token does not match this resource');
+}

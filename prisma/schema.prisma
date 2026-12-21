@@ -1,0 +1,131 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  customer
+  restaurant
+  rider
+  admin
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  READY
+  PICKED_UP
+  DELIVERED
+  CANCELLED
+}
+
+enum OfferStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  CANCELLED
+}
+
+model Actor {
+  id          String  @id @default(uuid()) @db.Uuid
+  role        Role
+  capacity    Int?
+  lat         Float?
+  lng         Float?
+  placed      Order[] @relation("Customer")
+  cooking     Order[] @relation("Restaurant")
+  carried     Order[] @relation("Rider")
+  offers      Offer[]
+}
+
+model Order {
+  id             String      @id @default(uuid()) @db.Uuid
+  customerId     String      @db.Uuid
+  customer       Actor       @relation("Customer", fields: [customerId], references: [id])
+  restaurantId   String      @db.Uuid
+  restaurant     Actor       @relation("Restaurant", fields: [restaurantId], references: [id])
+  riderId        String?     @db.Uuid
+  rider          Actor?      @relation("Rider", fields: [riderId], references: [id])
+  status         OrderStatus @default(PLACED)
+  total          Int
+  idempotencyKey String
+  requestHash    String
+  pickupLat      Float
+  pickupLng      Float
+  dropoffLat     Float
+  dropoffLng     Float
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime    @updatedAt @db.Timestamptz(3)
+  promisedAt     DateTime    @db.Timestamptz(3)
+  paidAt         DateTime?   @db.Timestamptz(3)
+  readyAt        DateTime?   @db.Timestamptz(3)
+  assignedAt     DateTime?   @db.Timestamptz(3)
+  finishedAt     DateTime?   @db.Timestamptz(3)
+  offers         Offer[]
+  timeline       OrderEvent[]
+  payments       PaymentEvent[]
+  outbox         Outbox[]
+
+  @@unique([customerId, idempotencyKey])
+  @@index([customerId, createdAt])
+  @@index([riderId, status])
+}
+
+model OrderEvent {
+  id        BigInt      @id @default(autoincrement())
+  orderId   String      @db.Uuid
+  order     Order       @relation(fields: [orderId], references: [id])
+  event     String
+  status    OrderStatus
+  actorId   String?
+  createdAt DateTime    @db.Timestamptz(3)
+
+  @@index([orderId, id])
+}
+
+model Offer {
+  id        String      @id @default(uuid()) @db.Uuid
+  orderId   String      @db.Uuid
+  order     Order       @relation(fields: [orderId], references: [id])
+  riderId   String      @db.Uuid
+  rider     Actor       @relation(fields: [riderId], references: [id])
+  status    OfferStatus @default(PENDING)
+  createdAt DateTime    @db.Timestamptz(3)
+  expiresAt DateTime    @db.Timestamptz(3)
+
+  @@index([orderId, createdAt])
+  @@index([riderId, status, expiresAt])
+}
+
+model PaymentEvent {
+  id        String   @id
+  orderId   String   @db.Uuid
+  order     Order    @relation(fields: [orderId], references: [id])
+  amount    Int
+  applied   Boolean
+  createdAt DateTime @db.Timestamptz(3)
+}
+
+enum OutboxKind {
+  DISPATCH
+  TRACK
+}
+
+model Outbox {
+  id          String     @id @default(uuid()) @db.Uuid
+  orderId     String     @db.Uuid
+  order       Order      @relation(fields: [orderId], references: [id])
+  kind        OutboxKind
+  dueAt       DateTime   @db.Timestamptz(3)
+  nextPublish DateTime   @db.Timestamptz(3)
+  attempt     Int        @default(0)
+  publishedAt DateTime?  @db.Timestamptz(3)
+  processedAt DateTime?  @db.Timestamptz(3)
+  createdAt   DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@index([orderId])
+}
