@@ -1,0 +1,7 @@
+:80 {
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy api:3000 {
+		flush_interval -1
+	}
+}

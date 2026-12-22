@@ -1,0 +1,18 @@
+http://{$PUBLIC_HOST} {
+	handle /.well-known/acme-challenge/* {
+		root * /srv/acme
+		file_server
+	}
+	handle {
+		redir https://{$PUBLIC_HOST}{uri} permanent
+	}
+}
+
+https://{$PUBLIC_HOST} {
+	tls /etc/letsencrypt/live/tomato-live/fullchain.pem /etc/letsencrypt/live/tomato-live/privkey.pem
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy api:3000 {
+		flush_interval -1
+	}
+}

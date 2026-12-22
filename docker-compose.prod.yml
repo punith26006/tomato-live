@@ -1,0 +1,135 @@
+name: tomato-live
+
+x-logs: &bounded-logs
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-app: &app
+  image: tomato-live:${TOMATO_IMAGE_TAG:-local}
+  init: true
+  env_file: ${TOMATO_ENV_FILE:-.env.production}
+  restart: unless-stopped
+  stop_grace_period: 30s
+  logging: *bounded-logs
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tomato
+      POSTGRES_DB: tomato
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a PostgreSQL secret}
+    command: ["postgres", "-c", "shared_buffers=96MB", "-c", "max_connections=40", "-c", "work_mem=2MB"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-512m}
+    cpus: 1.2
+    logging: *bounded-logs
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tomato -d tomato"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set a Redis secret}
+      REDIS_MAXMEMORY: ${REDIS_MAXMEMORY:-96mb}
+    command:
+      - sh
+      - -ec
+      - exec redis-server --appendonly yes --appendfsync everysec --maxmemory "$$REDIS_MAXMEMORY" --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+    mem_limit: ${REDIS_MEMORY_LIMIT:-192m}
+    cpus: 0.5
+    logging: *bounded-logs
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 30s
+
+  migrate:
+    image: tomato-live-release:${TOMATO_IMAGE_TAG:-local}
+    build:
+      context: .
+      target: build
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set a PostgreSQL URL}
+    command: ["npm", "run", "db:deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *bounded-logs
+
+  api:
+    <<: *app
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/main.js"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3000"
+      TRUST_PROXY_HOPS: "1"
+    mem_limit: ${API_MEMORY_LIMIT:-384m}
+    cpus: 1.2
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/dependencies').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    <<: *app
+    pull_policy: never
+    command: ["node", "dist/worker.js"]
+    mem_limit: ${WORKER_MEMORY_LIMIT:-384m}
+    cpus: 1
+    healthcheck:
+      test: ["CMD", "node", "-e", "const Redis=require('ioredis');const r=new Redis(process.env.REDIS_URL,{connectTimeout:1500,maxRetriesPerRequest:0});r.pttl('tomato:worker:heartbeat').then(ttl=>process.exit(ttl>0?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  proxy:
+    image: caddy:2-alpine
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set the public DNS hostname or IPv4}
+    ports:
+      - "${HTTP_PORT_BIND:-80}:80"
+      - "${HTTPS_PORT_BIND:-443}:443"
+    volumes:
+      - ${CADDY_CONFIG:-./deploy/Caddyfile}:/etc/caddy/Caddyfile:ro
+      - ${CERTBOT_CONFIG:-/etc/letsencrypt}:/etc/letsencrypt:ro
+      - ${ACME_WEBROOT:-/var/www/tomato-acme}:/srv/acme:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: ${CADDY_MEMORY_LIMIT:-96m}
+    cpus: 0.3
+    logging: *bounded-logs
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

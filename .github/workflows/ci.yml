@@ -1,7 +1,9 @@
 name: CI
 on:
   push:
+    paths-ignore: ['**.md']
   pull_request:
+    paths-ignore: ['**.md']
 permissions:
   contents: read
 jobs:
@@ -15,6 +17,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Check committed files for common secret formats
+        shell: bash
+        run: |
+          if git grep -IlE 'AIza[A-Za-z0-9_-]{35}|AQ\.[A-Za-z0-9_-]{35,}|gsk_[A-Za-z0-9]{35,}|sk-(proj-)?[A-Za-z0-9_-]{25,}|AKIA[A-Z0-9]{16}|-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' -- . ':!package-lock.json'; then
+            echo "Review tracked files reported above"
+            exit 1
+          fi
       - name: Configure isolated dependencies
         run: |
           password="$(openssl rand -hex 24)"
@@ -28,3 +38,66 @@ jobs:
       - run: npm test
       - if: always()
         run: docker compose down
+  production-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Configure isolated production stack
+        shell: bash
+        run: |
+          pg="$(openssl rand -hex 24)"
+          redis="$(openssl rand -hex 24)"
+          jwt="$(openssl rand -hex 32)"
+          webhook="$(openssl rand -hex 32)"
+          for value in "$pg" "$redis" "$jwt" "$webhook"; do echo "::add-mask::$value"; done
+          envfile="$RUNNER_TEMP/tomato-compose.env"
+          mkdir -p "$RUNNER_TEMP/certs" "$RUNNER_TEMP/acme"
+          cat > "$envfile" <<EOF
+          POSTGRES_PASSWORD=$pg
+          REDIS_PASSWORD=$redis
+          DATABASE_URL=postgresql://tomato:$pg@postgres:5432/tomato?connection_limit=5
+          REDIS_URL=redis://:$redis@redis:6379
+          JWT_SECRET=$jwt
+          WEBHOOK_SECRET=$webhook
+          AI_PROVIDER=off
+          EVAL_ENABLED=true
+          PUBLIC_HOST=localhost
+          HTTP_PORT_BIND=127.0.0.1:18080
+          HTTPS_PORT_BIND=127.0.0.1:18443
+          CADDY_CONFIG=./deploy/Caddyfile.smoke
+          CERTBOT_CONFIG=$RUNNER_TEMP/certs
+          ACME_WEBROOT=$RUNNER_TEMP/acme
+          EOF
+          echo "TOMATO_ENV_FILE=$envfile" >> "$GITHUB_ENV"
+          echo "TOMATO_URL=http://127.0.0.1:18080" >> "$GITHUB_ENV"
+      - name: Build production and release images
+        run: |
+          docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml config --quiet
+          docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml build --pull api migrate
+          test "$(docker image inspect tomato-live:local --format '{{.Architecture}}')" = "${{ matrix.architecture }}"
+      - name: Smoke production containers and Redis restart
+        run: |
+          compose() { docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml "$@"; }
+          compose up -d
+          node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
+          compose exec -T api node -e "const a=require('node:assert/strict');a.notEqual(process.getuid(),0);a.throws(()=>require.resolve('jest'))"
+          compose stop redis
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health/ready)" = 503
+          compose start redis
+          TOMATO_SMOKE_LAT=23.5 node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
+      - if: failure()
+        run: docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml logs --tail 50
+      - if: always()
+        run: docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml down
