@@ -67,7 +67,19 @@ With the API and worker running and evaluation actors enabled, run `npm run simu
 
 Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, worker, migration job, PostgreSQL, Redis and Caddy. The day-to-day local Compose file remains dependency-only. Deployments require separate approval. Keep the eval hook isolated, set the exact competition webhook secret privately and run the public smoke before submission.
 
-`/health/live` checks the process. `/health/dependencies` checks PostgreSQL, Redis and the outbox trigger migration. `/health/worker` checks the recent worker pulse, and `/health/ready` requires both. `/metrics` is admin-only and blocked by the supplied public proxy. A Google AI Studio free-tier key can be created at [API keys](https://aistudio.google.com/api-keys). Set `AI_PROVIDER=gemini` and `GEMINI_API_KEY` in the ignored `.env`; choose `AI_MODEL` only if your project needs a different free model. Verify `llm_tools` using `TOMATO_SMOKE_NATIVE_AI=1 node --env-file=.env scripts/smoke.mjs`. The fallback remains available when the key is absent or quota is exhausted.
+`/health/live` checks the process. `/health/dependencies` checks PostgreSQL, Redis and the outbox trigger migration. `/health/worker` checks the recent worker pulse, and `/health/ready` requires both. `/metrics` is admin-only and blocked by the supplied public proxy.
+
+### Configure Gemini Free Tier
+
+1. In Google AI Studio, choose a project that shows **Free Tier** and has quota for `gemini-4-hydrogen`. Revoke any previously shared key. Create a replacement for this project, restricted to Gemini API if the console offers that setting. Keep billing disabled. [API keys](https://aistudio.google.com/api-keys) · [Project rate limits](https://aistudio.google.com/rate-limit) · [Key setup](https://aistudio.google.com/docs/api-key)
+2. In the repository root, run `git check-ignore .env` and confirm it prints `.env`. Open the existing `.env` in a local editor. Update the two settings below and save. Keep the actual value off chat, screenshots, terminal commands, and Git.
+
+   ```dotenv
+   AI_PROVIDER=gemini
+   GEMINI_API_KEY=<replacement key>
+   ```
+
+3. Restart the local API so it loads the new values. With the worker running against a disposable sandbox, run `TOMATO_SMOKE_NATIVE_AI=1 node --env-file=.env scripts/smoke.mjs`. On PowerShell, set `$env:TOMATO_SMOKE_NATIVE_AI='1'` before running the Node command. Both questions must return `llm_tools`. To verify ops classification, also ask the delay question against a genuinely overdue test record with a known payment or restaurant state. The fallback remains available when the key is absent or quota is exhausted.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for workload evidence and [Day 2 verification](DAY_2.md) for the requirement checklist and walkthrough. Route-compatible batching, surge prioritization and live verification are pending. Multiple assignments respect rider capacity. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
 

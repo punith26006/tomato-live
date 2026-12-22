@@ -55,6 +55,18 @@ The public actor hook is intentionally unauthenticated while enabled. Per-source
 
 The application sends the support question and tool declarations upstream. PostgreSQL rows and tool results stay in the app. Use synthetic evaluator data with Free Tier and keep the key in ignored local or host configuration.
 
+### Follow-up grounding check
+
+An isolated local PostgreSQL schema, Redis database, API and worker processed a paid test order through pickup. The order status, assigned rider and GPS timestamp were checked against real PostgreSQL and Redis state. Two more test orders had their promised deadline set in the past to exercise ops classification.
+
+| Support question | Stored test state | Observed result |
+| --- | --- | --- |
+| Where is my order? | `PICKED_UP`, rider ping `17.3887, 78.4812` | Matched stored status, coordinates and timestamp. ETA 12 minutes. A different customer received 404. |
+| Why is my order late? | Past promise, payment recorded, `ACCEPTED` | `RESTAURANT_DELAY` and `late: true`. |
+| Why is my order late? | Past promise, no payment, `PLACED` | `PAYMENT_PENDING` and `late: true`. |
+
+All three authorized responses reported `grounded_fallback`. The replacement credential was absent at the check, so hosted Gemini tool calling remains **blocked**. To close M7 provider verification, confirm the project is Free Tier, run both official questions on the same kinds of isolated data, and record successful upstream calls and matching order facts. [Secure configuration](README.md#configure-gemini-free-tier)
+
 ## 20-minute walkthrough
 
 | Time | Walk through | Start here |
@@ -66,10 +78,9 @@ The application sends the support question and tool declarations upstream. Postg
 | 16–18 min | The model selects a named tool. The API validates it, reads the authorized order, and constructs a reply from stored facts. Brief outages, bad calls and quota limits yield the deterministic fallback. Show which mode the API used. | [AiProvider](src/ai-provider.ts), [SupportService](src/support.ts) |
 | 18–20 min | A single VM keeps operational cost low for this workload. Explain health versus readiness, Redis persistence, the measured memory numbers, CPU credits, and when to switch to the backup host. | [Runbook and official price sources](DEPLOYMENT.md), [benchmarks](BENCHMARKS.md) |
 
-## Day 3 gates
+## Remaining Day 2 gates
 
 1. Configure a fresh Gemini Free Tier key in ignored `.env` as `GEMINI_API_KEY` with `AI_PROVIDER=gemini`. [Google AI Studio API keys](https://aistudio.google.com/api-keys)
 2. Verify both support questions return `llm_tools` using the smoke against an isolated instance, and record the model and successful modes without credentials.
-3. With explicit approval for the exact configuration, verify the Free Plan console permits the proposed Mumbai ARM64 Ubuntu `t4g.small` in Standard mode, a 40 GiB encrypted gp3 disk and one retained public IPv4. The conservative projection through January 31 is **$35.93**, leaving **$64.07** of the reported $100 credit. [Detailed cost comparison and approval gate](DEPLOYMENT.md)
-4. Run the public HTTPS smoke, then the 300-order workload on the actual host while tracking CPU credits, RAM, queue lag, connection counts and errors. Confirm the public evaluator hook, the exact webhook fixture and certificate renewal. Switch to Azure for Students if the AWS candidate fails resource or eligibility checks. Record live evidence before submission.
-5. Defer route-aware batching and surge-aware assignment until required live functionality is verified.
+3. Verify the Free Plan console permits the proposed Mumbai ARM64 Ubuntu `t4g.small` in Standard mode, a 40 GiB encrypted gp3 disk and one retained public IPv4. Get approval for that exact configuration before creating resources. The conservative projection through January 31 is **$35.93**, leaving **$64.07** of the reported $100 credit. [Detailed cost comparison and approval gate](DEPLOYMENT.md#read-only-account-preflight)
+4. After approval and launch, run the public HTTPS smoke and then the 300-order workload on the actual host while tracking CPU credits, RAM, queue lag, connection counts and errors. Confirm the public evaluator hook, the exact webhook fixture and certificate renewal. Switch to Azure for Students if the AWS candidate fails resource or eligibility checks. Record live evidence before submission.
