@@ -1,10 +1,15 @@
 import 'reflect-metadata';
 import { INestApplication } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Queue } from 'bullmq';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import request from 'supertest';
 import { createApp } from '../src/app';
-import { Database } from '../src/common';
+import { atomic, Cache, Database } from '../src/common';
+import { LocationsService } from '../src/locations';
+import { dispatchQueue, heartbeatKey } from '../src/operations';
+import { claimOutbox } from '../src/outbox';
 import { startWorker } from '../src/worker';
 
 interface Actor { id: string; token: string }
@@ -16,6 +21,8 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
   let app: INestApplication;
   let api: ReturnType<typeof request>;
   let db: Database;
+  let cache: Cache;
+  let queue: Queue;
   const workers: (() => Promise<void>)[] = [];
   let secret: string;
 
@@ -23,16 +30,19 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     process.env.EVAL_ENABLED = 'true';
     process.env.JWT_SECRET ||= randomBytes(32).toString('hex');
     process.env.WEBHOOK_SECRET ||= randomBytes(32).toString('hex');
-    delete process.env.OPENAI_API_KEY;
+    process.env.AI_PROVIDER = 'off';
     secret = process.env.WEBHOOK_SECRET;
     app = await createApp();
     await app.listen(0, '127.0.0.1');
     api = request(app.getHttpServer());
     db = app.get(Database);
+    cache = app.get(Cache);
+    queue = new Queue(dispatchQueue, { connection: cache });
   });
 
   afterAll(async () => {
     await Promise.all(workers.map((stop) => stop()));
+    await queue?.close();
     await app?.close();
   });
 
@@ -45,8 +55,8 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
       .send({ restaurant_id: restaurant.id, total, dropoff: { lat: 17.39, lng: 78.49 } });
   const status = (actor: Actor, id: string, state: string) =>
     api.post(`/api/orders/${id}/status`).set('Authorization', auth(actor)).send({ status: state });
-  const ping = (rider: Actor, lat: number) =>
-    api.post(`/api/riders/${rider.id}/location`).set('Authorization', auth(rider)).send({ lat, lng: 78.4867 });
+  const ping = (rider: Actor, lat: number, timestamp?: number) =>
+    api.post(`/api/riders/${rider.id}/location`).set('Authorization', auth(rider)).send({ lat, lng: 78.4867, timestamp });
   const offers = async (rider: Actor): Promise<OfferRow[]> => (await api.get(`/api/riders/${rider.id}/offers`)
     .set('Authorization', auth(rider)).expect(200)).body.offers;
   const accept = (rider: Actor, offer: OfferRow) => api.post(`/api/riders/${rider.id}/offers/${offer.offer_id}/accept`)
@@ -115,9 +125,9 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     workers.push(await startWorker(), await startWorker());
     const offer = await waitFor(async () => (await offers(near)).find((entry) => entry.order_id === id));
     expect(await offers(far)).toEqual([]);
-    await accept(far, offer).expect(404);
 
     const base = await app.getUrl();
+    process.env.SSE_ACTOR_LIMIT = '1';
     const response = await fetch(`${base}/api/orders/${id}/track`, {
       headers: { Authorization: auth(customer) },
       signal: AbortSignal.timeout(10_000)
@@ -134,7 +144,12 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     };
     try {
       await advance('"status":"READY"');
-      const accepted = await Promise.all(Array.from({ length: 8 }, () => accept(near, offer).expect(200)));
+      await api.get(`/api/orders/${id}/track`).set('Authorization', auth(customer)).expect(429);
+      const [wrongRider, ...accepted] = await Promise.all([
+        accept(far, offer).expect(404),
+        ...Array.from({ length: 8 }, () => accept(near, offer).expect(200))
+      ]);
+      expect(wrongRider.body.error.code).toBe('OFFER_NOT_FOUND');
       expect(accepted.every(({ body }) => body.rider_id === near.id)).toBe(true);
       expect(await db.orderEvent.count({ where: { orderId: id, event: 'RIDER_ASSIGNED' } })).toBe(1);
       await advance('"lat":17.3851');
@@ -146,15 +161,18 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
       await advance('"eta_minutes":0');
     } finally {
       await reader.cancel();
+      delete process.env.SSE_ACTOR_LIMIT;
     }
     const support = await api.post('/api/support/ask').set('Authorization', auth(customer))
       .send({ order_id: id, question: 'Where is my order?' }).expect(200);
     expect(support.body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback', eta_minutes: 0 });
 
-    process.env.OPENAI_API_KEY = 'provider-test-fixture';
+    process.env.AI_PROVIDER = 'gemini';
+    const previousKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'provider-test-fixture';
     const provider = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      output: [
-        { type: 'function_call', name: 'get_order_timeline', arguments: '{}' },
+      steps: [
+        { type: 'function_call', name: 'get_order_timeline', arguments: {} },
         { type: 'message', content: [{ type: 'output_text', text: 'Your order was never placed.' }] }
       ]
     })));
@@ -170,9 +188,30 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
       await api.post('/api/support/ask').set('Authorization', auth(other))
         .send({ order_id: id, question: 'Where is this order?' }).expect(404);
       expect(provider).toHaveBeenCalledTimes(1);
+      provider.mockResolvedValueOnce(new Response(JSON.stringify({
+        steps: [{ type: 'function_call', name: 'get_order_status', arguments: { order_id: randomUUID() } }]
+      })));
+      await api.post('/api/support/ask').set('Authorization', auth(customer))
+        .send({ order_id: id, question: 'Where is my order?' }).expect(({ body }) => {
+          expect(body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback' });
+        });
+      provider.mockRejectedValueOnce(new DOMException('Request timed out', 'TimeoutError'));
+      await api.post('/api/support/ask').set('Authorization', auth(customer))
+        .send({ order_id: id, question: 'Where is my order?' }).expect(({ body }) => {
+          expect(body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback' });
+        });
+      provider.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      provider.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      await api.post('/api/support/ask').set('Authorization', auth(customer))
+        .send({ order_id: id, question: 'Where is my order?' }).expect(({ body }) => {
+          expect(body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback' });
+        });
+      expect(provider).toHaveBeenCalledTimes(5);
     } finally {
       provider.mockRestore();
-      delete process.env.OPENAI_API_KEY;
+      if (previousKey) process.env.GEMINI_API_KEY = previousKey;
+      else delete process.env.GEMINI_API_KEY;
+      process.env.AI_PROVIDER = 'off';
     }
   });
 
@@ -190,10 +229,15 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     } });
     expect((await accept(near, initial).expect(409)).body.error.code).toBe('OFFER_EXPIRED');
     await ping(far, 19.01).expect(200);
+    const delayed = await db.outbox.findFirstOrThrow({
+      where: { orderId: initial.order_id, kind: 'DISPATCH', processedAt: null }
+    });
     await db.outbox.updateMany({
       where: { orderId: initial.order_id, kind: 'DISPATCH', processedAt: null },
       data: { dueAt: new Date(), nextPublish: new Date() }
     });
+    const delayedJob = await waitFor(() => queue.getJob(delayed.id));
+    if (await delayedJob.getState() === 'delayed') await delayedJob.promote();
     const next = await waitFor(async () => (await offers(far)).find((entry) => entry.order_id === initial.order_id));
     await accept(far, next).expect(200);
     const other = await waitFor(async () => (await offers(near)).find((entry) => entry.order_id !== initial.order_id));
@@ -205,5 +249,111 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     await status(far, next.order_id, 'DELIVERED').expect(200);
     await status(near, other.order_id, 'PICKED_UP').expect(200);
     await status(near, other.order_id, 'DELIVERED').expect(200);
+  });
+
+  it('commits only a valid outcome when cancellation races acceptance and frees the rider slot', async () => {
+    const [level] = await atomic(db, (tx) =>
+      tx.$queryRaw<{ transaction_isolation: string }[]>`SHOW transaction_isolation`);
+    expect(level.transaction_isolation).toBe('read committed');
+    const { customers: [customer], restaurants: [restaurant], riders: [rider] } = await actors(22);
+    const admin = { id: 'admin', token: app.get(JwtService).sign({ sub: 'admin', role: 'admin' }) };
+    await ping(rider, 22).expect(200);
+    const id = await ready(customer, restaurant);
+    const offer = await waitFor(async () => (await offers(rider)).find((entry) => entry.order_id === id));
+    const [acceptance, cancellation] = await Promise.all([accept(rider, offer), status(admin, id, 'CANCELLED')]);
+    expect([200, 409]).toContain(acceptance.status);
+    expect(cancellation.status).toBe(200);
+    expect(await db.order.findUnique({ where: { id } })).toMatchObject({ status: 'CANCELLED' });
+    expect(await db.offer.findUnique({ where: { id: offer.offer_id } })).toMatchObject({ status: 'CANCELLED' });
+    expect(await db.orderEvent.count({ where: { orderId: id, event: 'RIDER_ASSIGNED' } })).toBe(acceptance.status === 200 ? 1 : 0);
+    const next = await ready(customer, restaurant);
+    const nextOffer = await waitFor(async () => (await offers(rider)).find((entry) => entry.order_id === next));
+    // Set a controlled short remaining window without changing the application clock.
+    await db.$executeRaw`UPDATE "Offer" SET "expiresAt" = clock_timestamp() + interval '2 seconds' WHERE id = ${nextOffer.offer_id}::uuid`;
+    await accept(rider, nextOffer).expect(200);
+    await status(rider, next, 'PICKED_UP').expect(200);
+    await status(rider, next, 'DELIVERED').expect(200);
+  });
+
+  it('recovers a claimed but unpublished event on worker restart and consumes redelivery once', async () => {
+    await Promise.all(workers.splice(0).map((stop) => stop()));
+    await cache.del(heartbeatKey);
+    await api.get('/health/dependencies').expect(200);
+    await api.get('/health/ready').expect(503);
+    const { customers: [customer], restaurants: [restaurant], riders: [rider] } = await actors(24);
+    await ping(rider, 24).expect(200);
+    const id = await ready(customer, restaurant);
+    const claimed = (await claimOutbox(db)).find((event) => event.orderId === id && event.kind === 'DISPATCH');
+    expect(claimed).toBeDefined();
+    expect(await queue.getJob(claimed!.id)).toBeUndefined();
+    await db.outbox.update({ where: { id: claimed!.id }, data: { nextPublish: new Date(0) } });
+    workers.push(await startWorker(), await startWorker());
+    const offer = await waitFor(async () => (await offers(rider)).find((entry) => entry.order_id === id));
+    const duplicate = await queue.add('dispatch', { eventId: claimed!.id }, { jobId: `redelivery-${claimed!.id}` });
+    await waitFor(async () => await duplicate.getState() === 'completed' ? true : undefined);
+    expect(await db.offer.count({ where: { orderId: id } })).toBe(1);
+    expect(await db.outbox.findUnique({ where: { id: claimed!.id } })).toMatchObject({ processedAt: expect.any(Date) });
+    await accept(rider, offer).expect(200);
+    await waitFor(async () => (await api.get('/health/ready')).status === 200 ? true : undefined);
+    await api.get('/metrics').expect(401);
+  });
+
+  it('rejects stale/future readings atomically and skips the nearer rider when its TTL expires', async () => {
+    const { customers: [customer], restaurants: [restaurant], riders: [near, far] } = await actors(26);
+    const now = Date.now();
+    const [older, newer] = await Promise.all([ping(near, 26.001, now - 1), ping(near, 26, now)]);
+    expect([200, 409]).toContain(older.status);
+    expect(newer.status).toBe(200);
+    const locations = app.get(LocationsService);
+    const accepted = await locations.get(near.id);
+    expect(accepted?.lat).toBe(26);
+    await ping(near, 26.003, now).expect(409);
+    await ping(near, 26.003, now + 30_000).expect(400);
+    expect(await locations.get(near.id)).toEqual(accepted);
+    await cache.pexpire(`tomato:riders:location:${near.id}`, 1);
+    await ping(far, 26.01).expect(200);
+    const id = await ready(customer, restaurant);
+    const offer = await waitFor(async () => (await offers(far)).find((entry) => entry.order_id === id));
+    expect(await offers(near)).toEqual([]);
+    const unknown = await api.post('/api/support/ask').set('Authorization', auth(customer))
+      .send({ order_id: randomUUID(), question: 'Where is my order?' }).expect(404);
+    expect(unknown.body.error.code).toBe('ORDER_NOT_FOUND');
+    const support = await api.post('/api/support/ask').set('Authorization', auth(customer))
+      .send({ order_id: id, question: 'Where is my order?' }).expect(200);
+    expect(support.body).toMatchObject({ status: 'READY', eta_minutes: null });
+    await accept(far, offer).expect(200);
+    await cache.del(`tomato:riders:location:${far.id}`);
+    await db.order.update({ where: { id }, data: { promisedAt: new Date(0) } });
+    const offline = await api.post('/api/support/ask').set('Authorization', auth(customer))
+      .send({ order_id: id, question: 'Why is my order late?' }).expect(200);
+    expect(offline.body).toMatchObject({ delay_reason: 'RIDER_OFFLINE', eta_minutes: null });
+
+    const preparing = (await create(customer, restaurant, randomUUID()).expect(201)).body.id;
+    await payment(preparing, randomUUID()).expect(200);
+    await status(restaurant, preparing, 'ACCEPTED').expect(200);
+    await db.order.update({ where: { id: preparing }, data: { promisedAt: new Date(0) } });
+    const delayed = await api.post('/api/support/ask').set('Authorization', auth(customer))
+      .send({ order_id: preparing, question: 'Why is my order late?' }).expect(200);
+    expect(delayed.body.delay_reason).toBe('RESTAURANT_DELAY');
+  });
+
+  it('bounds the body parser and admits only one simultaneous stream at the global cap', async () => {
+    const rejected = await api.post('/api/eval/actors').set('Content-Type', 'application/json')
+      .send(JSON.stringify({ pad: 'a'.repeat(35_000) })).expect(413);
+    expect(rejected.body.error.request_id).toBe(rejected.headers['x-request-id']);
+    const { customers: [first, second], restaurants: [restaurant] } = await actors(28);
+    const [a, b] = await Promise.all([create(first, restaurant, randomUUID()).expect(201), create(second, restaurant, randomUUID()).expect(201)]);
+    process.env.SSE_GLOBAL_LIMIT = '1';
+    const base = await app.getUrl();
+    const connection = (actor: Actor, id: string) => fetch(`${base}/api/orders/${id}/track`, {
+      headers: { Authorization: auth(actor) }, signal: AbortSignal.timeout(5_000)
+    });
+    try {
+      const streams = await Promise.all([connection(first, a.body.id), connection(second, b.body.id)]);
+      expect(streams.map((response) => response.status).sort()).toEqual([200, 503]);
+      await Promise.all(streams.map((response) => response.body?.cancel()));
+    } finally {
+      delete process.env.SSE_GLOBAL_LIMIT;
+    }
   });
 });

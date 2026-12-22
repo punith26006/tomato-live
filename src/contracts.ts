@@ -13,6 +13,12 @@ export class Coordinates {
   lng!: number;
 }
 
+export class LocationInput extends Coordinates {
+  @ApiPropertyOptional({ description: 'GPS reading time in Unix milliseconds' })
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(0) @Max(Number.MAX_SAFE_INTEGER)
+  timestamp?: number;
+}
+
 export class ActorsInput {
   @ApiProperty({ minimum: 0, maximum: 1_000 })
   @IsInt() @Min(0) @Max(1_000)
@@ -108,4 +114,21 @@ export class OrderResponse {
 
   @ApiProperty({ example: 500 })
   total!: number;
+
+  @ApiProperty({ format: 'uuid' })
+  customer_id!: string;
+  @ApiProperty({ format: 'uuid' })
+  restaurant_id!: string;
+  @ApiProperty({ type: 'string', format: 'uuid', nullable: true })
+  rider_id!: string | null;
+  @ApiProperty({ enum: ['PENDING', 'PAID'] })
+  payment_status!: string;
+  @ApiProperty({ type: Coordinates })
+  pickup!: Coordinates;
+  @ApiProperty({ type: Coordinates })
+  dropoff!: Coordinates;
+  @ApiProperty({ format: 'date-time' })
+  created_at!: string;
+  @ApiProperty({ format: 'date-time' })
+  promised_at!: string;
 }

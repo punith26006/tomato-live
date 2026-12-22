@@ -2,7 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { Order } from '@prisma/client';
 import { Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { ApiError, Cache, log, orderTopic, riderTopic } from './common';
+import { ApiError, Cache, log, orderTopic, riderTopic, settings } from './common';
 import { Principal } from './auth';
 import { eta } from './eta';
 import { LocationsService } from './locations';
@@ -13,6 +13,7 @@ export class TrackingService implements OnModuleDestroy {
   private readonly subscriber;
   private readonly listeners = new Map<string, Set<() => void>>();
   private readonly streams = new Set<() => void>();
+  private readonly actorStreams = new Map<string, number>();
 
   constructor(cache: Cache, private readonly orders: OrdersService, private readonly locations: LocationsService) {
     this.subscriber = cache.duplicate();
@@ -21,13 +22,17 @@ export class TrackingService implements OnModuleDestroy {
       for (const listener of this.listeners.get(`${topic}:${id}`) ?? []) listener();
     });
     void this.subscriber.subscribe(orderTopic, riderTopic).catch((error: unknown) => {
-      log.warn({ err: error }, 'Tracking subscriptions unavailable, snapshot refresh remains active');
+      log.warn({ error: error instanceof Error ? error.name : 'unknown' }, 'Tracking subscriptions unavailable, snapshot refresh remains active');
     });
   }
 
   onModuleDestroy() {
     for (const close of this.streams) close();
     this.subscriber.disconnect();
+  }
+
+  get activeConnections() {
+    return this.streams.size;
   }
 
   async snapshot(order: Order) {
@@ -55,8 +60,13 @@ export class TrackingService implements OnModuleDestroy {
   }
 
   async connect(id: string, actor: Principal, response: Response) {
-    if (this.streams.size >= 1_000) throw new ApiError(503, 'TRACKING_LIMIT', 'Tracking is at capacity', 3);
     await this.orders.visible(id, actor);
+    if (response.destroyed || response.writableEnded) return;
+    const { sseGlobalLimit, sseActorLimit } = settings();
+    const actorCount = this.actorStreams.get(actor.sub) ?? 0;
+    // There is no await between checking limits and reserving a connection.
+    if (actorCount >= sseActorLimit) throw new ApiError(429, 'TRACKING_ACTOR_LIMIT', 'Too many tracking streams', 15);
+    if (this.streams.size >= sseGlobalLimit) throw new ApiError(503, 'TRACKING_LIMIT', 'Tracking is at capacity', 3);
     const streamId = randomUUID();
     let seq = 0;
     let closed = false;
@@ -65,14 +75,6 @@ export class TrackingService implements OnModuleDestroy {
     let last = '';
     let riderId: string | null = null;
     let removeRiderListener: (() => void) | undefined;
-
-    response.set({
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      'X-Accel-Buffering': 'no'
-    });
-    response.flushHeaders();
-    response.write('retry: 3000\n\n');
 
     const send = async () => {
       if (closed) return;
@@ -87,6 +89,7 @@ export class TrackingService implements OnModuleDestroy {
       sending = true;
       try {
         const order = await this.orders.visible(id, actor);
+        if (closed) return;
         if (riderId !== order.riderId) {
           removeRiderListener?.();
           riderId = order.riderId;
@@ -99,7 +102,7 @@ export class TrackingService implements OnModuleDestroy {
           if (!delivered) close();
         }
       } catch (error) {
-        log.warn({ orderId: id, err: error }, 'Tracking snapshot failed');
+        log.warn({ error: error instanceof Error ? error.name : 'unknown' }, 'Tracking snapshot failed');
         close();
       } finally {
         sending = false;
@@ -123,10 +126,25 @@ export class TrackingService implements OnModuleDestroy {
       removeOrderListener();
       removeRiderListener?.();
       this.streams.delete(close);
+      const remaining = (this.actorStreams.get(actor.sub) ?? 1) - 1;
+      if (remaining) this.actorStreams.set(actor.sub, remaining);
+      else this.actorStreams.delete(actor.sub);
       if (!response.writableEnded) response.end();
     };
+    this.actorStreams.set(actor.sub, actorCount + 1);
     this.streams.add(close);
     response.once('close', close);
-    await send();
+    try {
+      response.set({
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        'X-Accel-Buffering': 'no'
+      });
+      response.flushHeaders();
+      if (response.write('retry: 3000\n\n')) await send();
+      else close();
+    } catch {
+      close();
+    }
   }
 }

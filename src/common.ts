@@ -19,8 +19,9 @@ function numeric(name: string, fallback: number, min: number, max: number): numb
 }
 
 export function settings() {
-  required('DATABASE_URL');
+  const databaseUrl = required('DATABASE_URL');
   return {
+    databaseUrl,
     host: process.env.HOST ?? '0.0.0.0',
     port: Math.trunc(numeric('PORT', 3000, 0, 65535)),
     redisUrl: required('REDIS_URL'),
@@ -30,8 +31,10 @@ export function settings() {
     adminPasswordHash: process.env.ADMIN_PASSWORD_HASH ?? '',
     evalEnabled: process.env.EVAL_ENABLED === 'true',
     radiusKm: numeric('DISPATCH_RADIUS_KM', 5, 0.1, 50),
-    openaiKey: process.env.OPENAI_API_KEY,
-    openaiModel: process.env.OPENAI_MODEL ?? 'gpt-5-mini'
+    sseGlobalLimit: Math.trunc(numeric('SSE_GLOBAL_LIMIT', 1_000, 1, 10_000)),
+    sseActorLimit: Math.trunc(numeric('SSE_ACTOR_LIMIT', 10, 1, 1_000)),
+    proxyHops: Math.trunc(numeric('TRUST_PROXY_HOPS', 0, 0, 2)),
+    corsOrigins: (process.env.CORS_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean)
   };
 }
 
@@ -67,7 +70,11 @@ export class Cache extends Redis implements OnModuleDestroy {
 export async function atomic<T>(db: Database, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.$transaction(work);
+      return await db.$transaction(work, {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        maxWait: 2_000,
+        timeout: 5_000
+      });
     } catch (error) {
       const retryable = error instanceof Prisma.PrismaClientKnownRequestError
         && (error.code === 'P2034' || (error.code === 'P2010' && ['40P01', '40001'].includes(String(error.meta?.code))));

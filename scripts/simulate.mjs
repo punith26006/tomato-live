@@ -13,6 +13,8 @@ const created = new Set();
 const delivered = new Set();
 const assignments = new Map();
 const readyAt = new Map();
+const pingAt = new Map();
+const frameAt = new Map();
 const tracking = new AbortController();
 let emissions = 0;
 let duplicateOrders = 0;
@@ -60,6 +62,8 @@ async function watch(customer, id) {
   if (!response.ok) throw new Error(`Tracking failed with HTTP ${response.status}`);
   const decoder = new TextDecoder();
   let buffer = '';
+  let lastRider;
+  let lastSeen;
   for await (const data of response.body) {
     buffer += decoder.decode(data, { stream: true });
     let boundary;
@@ -69,8 +73,13 @@ async function watch(customer, id) {
       if (!frame.includes('event: tracking')) continue;
       const event = JSON.parse(frame.split('\n').find((line) => line.startsWith('data: ')).slice(6));
       emissions++;
-      const lag = Date.now() - Date.parse(event.updated_at);
-      if (event.rider_location && lag >= 0) record('trackingSnapshotAgeMs', lag);
+      const seen = event.rider_location?.seen_at;
+      if (seen && event.rider_id === lastRider && lastSeen && seen !== lastSeen) {
+        const key = `${event.rider_id}:${seen}`;
+        if (!frameAt.has(key)) frameAt.set(key, performance.now());
+      }
+      lastRider = event.rider_id;
+      lastSeen = seen;
       if (event.status === 'DELIVERED') return;
     }
   }
@@ -91,9 +100,11 @@ async function riderLoop(rider, index) {
     const now = Date.now();
     if (now >= nextPing) {
       const step = Math.sin(now / 7_000 + index) * 0.001;
-      await call('location', `/api/riders/${rider.id}/location`, {
+      const sent = performance.now();
+      const position = await call('location', `/api/riders/${rider.id}/location`, {
         actor: rider, json: { lat: near.lat + step, lng: near.lng + (index % 23) * 0.0001 }
       });
+      pingAt.set(`${rider.id}:${position.seen_at}`, sent);
       nextPing = now + 5_000;
     }
     for (const [id, due] of active) {
@@ -155,6 +166,58 @@ try {
   await Promise.allSettled([riders, ...streams]);
 }
 
+for (const [key, received] of frameAt) {
+  const sent = pingAt.get(key);
+  if (sent !== undefined && received >= sent) record('gpsRequestToMatchingSseMs', received - sent);
+}
+
+let database;
+if (process.env.TOMATO_VERIFY_DB === '1') {
+  const { PrismaClient } = await import('@prisma/client');
+  const db = new PrismaClient();
+  try {
+    const orders = await db.order.findMany({
+      where: { restaurantId: restaurant.id },
+      include: { offers: { orderBy: { createdAt: 'asc' } }, payments: true, timeline: true }
+    });
+    const activity = [];
+    let violation = 0;
+    let duplicatePayments = 0;
+    let doubleAssignmentsInDb = 0;
+    for (const order of orders) {
+      const accepted = order.offers.filter((offer) => offer.status === 'ACCEPTED');
+      const assigned = order.timeline.filter((event) => event.event === 'RIDER_ASSIGNED');
+      if (assigned.length !== 1 || accepted.length !== 1 || assigned[0]?.actorId !== order.riderId
+        || accepted[0]?.riderId !== order.riderId) doubleAssignmentsInDb++;
+      if (order.payments.filter((event) => event.applied).length !== 1) duplicatePayments++;
+      if (order.readyAt && order.offers[0]) record('readyToOfferCreatedMs', order.offers[0].createdAt - order.readyAt);
+      if (order.assignedAt && accepted[0]) record('offerCreatedToAcceptedMs', order.assignedAt - accepted[0].createdAt);
+      for (const event of order.timeline) {
+        if (event.event === 'RIDER_ASSIGNED') activity.push({ id: event.id, rider: event.actorId, delta: 1 });
+        if (event.event === 'STATUS_CHANGED' && event.status === 'DELIVERED') {
+          activity.push({ id: event.id, rider: order.riderId, delta: -1 });
+        }
+      }
+    }
+    const riderLoad = new Map();
+    let peakRiderLoad = 0;
+    for (const { rider, delta } of activity.sort((a, b) => a.id < b.id ? -1 : 1)) {
+      const next = (riderLoad.get(rider) ?? 0) + delta;
+      riderLoad.set(rider, next);
+      peakRiderLoad = Math.max(peakRiderLoad, next);
+      if (next < 0 || next > capacity) violation++;
+    }
+    const [{ due }] = await db.$queryRaw`
+      SELECT count(*)::int AS due FROM "Outbox" o JOIN "Order" ord ON ord.id=o."orderId"
+      WHERE ord."restaurantId"=${restaurant.id}::uuid AND o."processedAt" IS NULL AND o."dueAt" <= clock_timestamp()
+    `;
+    database = { orders: orders.length, delivered: orders.filter(({ status }) => status === 'DELIVERED').length,
+      doubleAssignments: doubleAssignmentsInDb, duplicatePayments, capacityViolations: violation, peakRiderLoad, dueOutbox: due };
+  } finally {
+    await db.$disconnect();
+  }
+}
+
 const percentiles = Object.fromEntries([...metrics].map(([name, samples]) => {
   samples.sort((a, b) => a - b);
   const percentile = (p) => Math.round(samples[Math.ceil(p * samples.length) - 1] * 10) / 10;
@@ -162,7 +225,11 @@ const percentiles = Object.fromEntries([...metrics].map(([name, samples]) => {
 }));
 console.log(JSON.stringify({
   requested: orderCount, riders: riderCount, created: created.size, assigned: assignments.size, delivered: delivered.size,
+  failed: orderCount - delivered.size, database,
   duplicateOrders, doubleAssignments, capacityViolations, toleratedOfferConflicts, emissions,
   durationSeconds: Math.round((performance.now() - started) / 100) / 10, latencyMs: percentiles
 }, null, 2));
-if (delivered.size !== orderCount || duplicateOrders || doubleAssignments || capacityViolations) process.exitCode = 1;
+if (delivered.size !== orderCount || duplicateOrders || doubleAssignments || capacityViolations || database &&
+    (database.delivered !== orderCount || database.doubleAssignments || database.capacityViolations || database.duplicatePayments)) {
+  process.exitCode = 1;
+}

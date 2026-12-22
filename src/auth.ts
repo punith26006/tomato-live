@@ -27,6 +27,15 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], 60) end
 return {count, redis.call('TTL', KEYS[1])}
 `;
 
+function routeLimit(name: string, fallback: number) {
+  const variable = `RATE_${name.toUpperCase().replaceAll('-', '_')}_PER_MINUTE`;
+  const value = Number(process.env[variable] ?? fallback);
+  if (!Number.isInteger(value) || value < 1 || value > 100_000) {
+    throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'Rate limit is misconfigured');
+  }
+  return value;
+}
+
 @Injectable()
 export class AccessGuard implements CanActivate {
   constructor(private readonly jwt: JwtService, private readonly reflector: Reflector, private readonly cache: Cache) {}
@@ -39,7 +48,8 @@ export class AccessGuard implements CanActivate {
       if (!token) throw new ApiError(401, 'UNAUTHORIZED', 'A bearer token is required');
       try {
         const principal = await this.jwt.verifyAsync<Principal>(token);
-        if (!Object.values(Role).includes(principal.role) || typeof principal.sub !== 'string' || !Number.isInteger(principal.exp)) {
+        if (!Object.values(Role).includes(principal.role) || typeof principal.sub !== 'string' || !Number.isInteger(principal.exp)
+          || (principal.role === 'admin' ? principal.sub !== 'admin' : !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(principal.sub))) {
           throw new Error('Missing JWT claims');
         }
         request.principal = principal;
@@ -52,6 +62,7 @@ export class AccessGuard implements CanActivate {
 
     const limit = this.reflector.get<{ name: string; limit: number }>('limit', handler);
     if (limit) {
+      if (limit.name === 'eval' && !settings().evalEnabled) throw new ApiError(404, 'NOT_FOUND', 'Route not enabled');
       let rate: [number, number];
       try {
         const key = `tomato:rate:${limit.name}:${request.principal?.sub ?? request.ip}`;
@@ -59,7 +70,9 @@ export class AccessGuard implements CanActivate {
       } catch {
         throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'Retry in one second', 1);
       }
-      if (rate[0] > limit.limit) throw new ApiError(429, 'RATE_LIMITED', 'Too many requests', Math.max(1, rate[1]));
+      if (rate[0] > routeLimit(limit.name, limit.limit)) {
+        throw new ApiError(429, 'RATE_LIMITED', 'Too many requests', Math.max(1, rate[1]));
+      }
     }
     return true;
   }
