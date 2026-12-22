@@ -26,7 +26,12 @@ In a second terminal, run `npm run start:worker`. The API and worker load the sa
 | `WEBHOOK_TOLERANCE_SECONDS` | Allowed timestamp skew, 300 by default |
 | `EVAL_ENABLED` | Public sandbox actor creation, off by default |
 | `ADMIN_PASSWORD_HASH` | Optional local admin login. Set `TOMATO_ADMIN_PASSWORD` privately and run `node scripts/hash-admin.mjs` to generate the hash. |
-| `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional model credentials and model name for native support tool calls |
+| `AI_PROVIDER`, `AI_MODEL` | `gemini`, `groq`, `openai`, or `off`. Gemini defaults to `gemini-4-hydrogen` and uses native Interactions tools. |
+| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY` | Set only the chosen provider's key privately. Never commit it. |
+| `AI_TIMEOUT_MS`, `AI_REQUESTS_PER_MINUTE`, `AI_REQUESTS_PER_DAY` | Total request deadline and shared provider budgets, default 6,000 ms, 5/minute and 40 per 24-hour burst window |
+| `SSE_GLOBAL_LIMIT`, `SSE_ACTOR_LIMIT` | Concurrent streams per API process and per actor, defaults 1,000 and 10 |
+| `RATE_EVAL_PER_MINUTE`, `RATE_OFFERS_PER_MINUTE`, `RATE_TRACK_PER_MINUTE` | Redis-backed evaluation IP, offer-list actor and tracking connection request limits, defaults 12, 300 and 90 |
+| `TRUST_PROXY_HOPS`, `CORS_ORIGINS` | Keep proxy trust at 0 for direct access, 1 behind the supplied Caddy only. CORS is off unless origins are explicitly allowlisted. |
 | `DISPATCH_RADIUS_KM` | Maximum pickup distance, 5 km by default |
 | `HOST`, `PORT` | API listener, default `0.0.0.0:3000` |
 
@@ -60,8 +65,10 @@ With the API and worker running and evaluation actors enabled, run `npm run simu
 
 ## Deployment and feature status
 
-Run the production Docker image as two long-lived processes using `node dist/main.js` and `node dist/worker.js`. Build a release image with `docker build --target build -t tomato-live-release .` and run `npm run db:deploy` in that image before starting the new processes. Use TLS at the public proxy, Redis persistence with no eviction, and disable response buffering for tracking. Configure the exact competition webhook secret in the host's secret store and enable evaluation actors only in the competition sandbox. The public eval hook creates real sandbox accounts, so isolate the deployment from production data. `/health/live`, `/health/ready`, and `/metrics` expose service signals. API readiness checks its dependencies. Monitor outbox backlog to detect worker outages.
+Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, worker, migration job, PostgreSQL, Redis and Caddy. The day-to-day local Compose file remains dependency-only. Deployments require separate approval. Keep the eval hook isolated, set the exact competition webhook secret privately and run the public smoke before submission.
 
-The Day 1 slice covers the required routes, including native OpenAI tool selection and an explicitly labeled fallback. The local 200-order benchmark is recorded in [BENCHMARKS.md](BENCHMARKS.md). Route-compatible batching, surge prioritization, broader resilience tests, the evaluation-sized benchmark, and live verification are pending. Rider capacity allows multiple assignments, with no route-compatibility guarantee yet. Order totals are supplied by the caller because a restaurant catalog is outside the current contract. Refunds are outside the mock payment flow.
+`/health/live` checks the process. `/health/dependencies` checks PostgreSQL, Redis and the outbox trigger migration. `/health/worker` checks the recent worker pulse, and `/health/ready` requires both. `/metrics` is admin-only and blocked by the supplied public proxy. A Google AI Studio free-tier key can be created at [API keys](https://aistudio.google.com/api-keys). Set `AI_PROVIDER=gemini` and `GEMINI_API_KEY` in the ignored `.env`; choose `AI_MODEL` only if your project needs a different free model. Verify `llm_tools` using `TOMATO_SMOKE_NATIVE_AI=1 node --env-file=.env scripts/smoke.mjs`. The fallback remains available when the key is absent or quota is exhausted.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for workload evidence and [Day 2 verification](DAY_2.md) for the requirement checklist and walkthrough. Route-compatible batching, surge prioritization and live verification are pending. Multiple assignments respect rider capacity. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
 
 See [contracts](CONTRACTS.md), [architecture](ARCHITECTURE.md), and [AI usage](AI_USAGE.md).

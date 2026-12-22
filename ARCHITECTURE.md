@@ -14,7 +14,7 @@ flowchart LR
     Worker --> Redis
     Redis --> API
     API -->|SSE| Client
-    API -->|Support question, allowlisted tools| LLM[OpenAI Responses]
+    API -->|Support question, allowlisted tools| LLM[Gemini Interactions or Responses API]
 ```
 
 ```mermaid
@@ -61,7 +61,9 @@ sequenceDiagram
     W->>P: Commit offer and expiration outbox event
 ```
 
-The relay claims rows with `FOR UPDATE SKIP LOCKED` and records an attempt and a recovery deadline. Queue job IDs use the stable outbox ID plus the publishing attempt. A missed acknowledgement or worker interruption can produce another delivery. Dispatch atomically marks the outbox event processed alongside the offer or next retry. Delayed jobs wake up at the 30-second expiry. A timed-out rider is skipped in favor of an untried eligible rider and becomes eligible for a repeat offer after a 60-second cooldown.
+The relay claims rows with `FOR UPDATE SKIP LOCKED` and records an attempt and recovery deadline. Each BullMQ job uses the stable outbox UUID. If publication succeeded before the relay lost its acknowledgement, reclaiming the lease can add the same ID without adding a second logical job. If a retained job is failed, a reclaimed event can retry it. Dispatch marks the event processed in the same transaction as its offer or next retry. Delayed jobs wake around the 30-second expiry. A timed-out rider is skipped in favor of an untried eligible rider and becomes eligible for a repeat offer after a 60-second cooldown.
+
+The outbox trigger sends PostgreSQL NOTIFY on commit. Workers LISTEN on a direct PostgreSQL session and wake the relay promptly. Notification loss cannot drop the durable row. Idle fallback polling backs off to one second, with the lease controlling when a failed publication can be reclaimed. The heartbeat expires in Redis if no worker keeps making relay progress. Queue depth, due outbox age and retries are admin metrics. See [BENCHMARKS.md](BENCHMARKS.md) for measured polling rather than treating the configuration as a benchmark.
 
 ### Acceptance
 
@@ -77,7 +79,7 @@ sequenceDiagram
     A-->>R: Assigned order
 ```
 
-The order lock serializes assignment against expiry, cancellation, and competing accept requests. The rider lock serializes capacity increases across different orders. Under PostgreSQL's default Read Committed isolation, the load query after acquiring that lock sees the previous assignment commit. Reading load before the lock would let multiple transactions see the same free slot. Redis GEO filters and ranks candidates by distance. PostgreSQL always rechecks the authoritative reservation plus assignment count. SQL deadlock and serialization errors have bounded retries.
+The order lock serializes assignment against expiry, cancellation, and competing accept requests. An acceptance locks order, rider, then offer. An offer reservation locks the order and candidate rider before modifying offers. Cancellation holds the order lock and only releases capacity. The transaction helper explicitly selects **Read Committed**, so the load statement after acquiring the rider lock sees prior committed assignments. Reading load before the lock would let multiple transactions see the same free slot. Redis GEO filters candidates. PostgreSQL rechecks the reservation plus assignment count. Transactions wait at most two seconds for a connection, have a five-second interactive timeout, and retry recognized deadlocks/serialization failures up to twice.
 
 ### Payment
 
@@ -111,12 +113,12 @@ sequenceDiagram
     A-->>C: Changed snapshot
 ```
 
-Each API instance shares one subscribed Redis connection. Subscribers receive a fresh snapshot on reconnect and a periodic refresh every five seconds to recover missed invalidations. Slow clients are disconnected when their write buffer fills. ETA uses Haversine distances, a fixed road multiplier and speed, and a pickup allowance. After assignment, missing rider coordinates yield an unknown ETA. After delivery ETA is zero.
+Each API instance shares one subscribed Redis connection. The app checks ownership, then reserves global and per-actor stream slots synchronously. Disconnect, shutdown or backpressure releases those slots. Subscribers receive a fresh snapshot on reconnect and a periodic refresh every five seconds to recover missed invalidations. ETA uses Haversine distances, a fixed road multiplier and speed, and a pickup allowance. After assignment, missing rider coordinates yield an unknown ETA. After delivery ETA is zero.
 
-Rider location pings update the latest position, Redis GEO and the last-seen index atomically. A 60-second TTL excludes stale positions. A bounded cleanup pass removes stale GEO members. Rider pings never need PostgreSQL writes. The public evaluation route issues scoped 24-hour JWTs and should run only in an isolated sandbox.
+Rider location pings update the latest position, Redis GEO and the last-seen index atomically. A timestamped reading is validated against Redis server time and a rider watermark. Rejected readings don't refresh the 60-second TTL. Legacy timestamp-free callers use receipt order. A bounded cleanup pass removes stale GEO members. Rider pings never need PostgreSQL writes. The public evaluation route issues scoped 24-hour JWTs and should run only in an isolated sandbox.
 
-Support binds the order ID to the authenticated request before involving the model. The model selects read-only tools with no arguments, and local handlers assemble authoritative facts. The response is rendered from those facts, which prevents free-form model status claims. Provider errors fall back to deterministic intent selection with an explicit mode in the response.
+Support binds the order ID to the authenticated request before involving the model. Gemini Interactions, Groq Responses and OpenAI Responses can select allowlisted read-only tools with no arguments. The server validates calls and uses local handlers to assemble authoritative facts, then renders the answer locally. Shared Redis budgets cap provider calls, including retries. A timeout, invalid tool call or unavailable provider yields explicitly labeled deterministic fallback.
 
 ### Limits
 
-This is a modular monolith with separate API and worker processes. Redis GEO gathers candidates before PostgreSQL takes locks. Under heavy demand, contention concentrates on the nearest riders. Track outbox lag, latency, and load before widening the worker pool. Current measurements and unverified behavior are tracked in the Day 1 report.
+This is a modular monolith with separate API and worker processes. Redis GEO gathers candidates before PostgreSQL takes locks. Under heavy demand, contention concentrates on the nearest riders. Track outbox lag, latency, and load before widening the worker pool. See [Day 2 verification](DAY_2.md) and [benchmarks](BENCHMARKS.md) for the evidence and remaining limitations.
