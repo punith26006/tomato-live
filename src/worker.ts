@@ -2,21 +2,35 @@ import 'reflect-metadata';
 import { Queue, Worker } from 'bullmq';
 import Redis from 'ioredis';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { Cache, Database, log, orderTopic, settings } from './common';
+import { Cache, Database, dispatchOptions, log, orderTopic, settings } from './common';
 import { DispatchService } from './dispatch';
 import { LocationsService } from './locations';
 import { claimOutbox, listenForOutbox, OutboxWake } from './outbox';
 import { count, dispatchQueue, heartbeatKey, workerStaleMs } from './operations';
+import { rankDueDispatch } from './surge';
+
+function jobOptions(event: { id: string; dueAt: Date }) {
+  return {
+    jobId: event.id,
+    delay: Math.max(0, event.dueAt.getTime() - Date.now()),
+    attempts: 4,
+    backoff: { type: 'exponential', delay: 250 },
+    removeOnComplete: { age: 600, count: 50_000 },
+    removeOnFail: { age: 3_600, count: 10_000 }
+  };
+}
 
 export async function startWorker() {
   const db = new Database();
   const cache = new Cache();
   const config = settings();
+  const bonuses = dispatchOptions();
   const connection = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   connection.on('error', (error) => log.warn({ error: error.name }, 'Worker Redis connection error'));
   const queue = new Queue<{ eventId: string }>(dispatchQueue, { connection: cache });
   queue.on('error', (error) => log.warn({ error: error.name }, 'BullMQ producer error'));
-  const dispatch = new DispatchService(db, new LocationsService(cache), cache);
+  const locations = new LocationsService(cache);
+  const dispatch = new DispatchService(db, locations, cache);
   const worker = new Worker<{ eventId: string }>(dispatchQueue, async ({ data }) => {
     const event = await db.outbox.findUnique({ where: { id: data.eventId } });
     if (event && !event.processedAt) {
@@ -41,17 +55,27 @@ export async function startWorker() {
       try {
         const claimed = await claimOutbox(db);
         polls++;
+        const rankedJobs = new Map<string, Awaited<ReturnType<typeof queue.add>>>();
+        if (bonuses.surge.enabled) {
+          const due = claimed.filter((event) => event.kind === 'DISPATCH' && event.dueAt.getTime() <= Date.now());
+          if (due.length > 1) {
+            try {
+              const { ranked, boosted } = await rankDueDispatch(db, locations, due, bonuses.surge.zoneDegrees, bonuses.batch.enabled);
+              const jobs = await queue.addBulk(ranked.map((event) => ({
+                name: 'dispatch', data: { eventId: event.id }, opts: jobOptions(event)
+              })));
+              for (const job of jobs) rankedJobs.set(job.data.eventId, job);
+              count(cache, 'surge_ranked_jobs', jobs.length);
+              count(cache, 'surge_boosted_jobs', boosted);
+            } catch (error) {
+              log.warn({ error: error instanceof Error ? error.name : 'unknown' }, 'Surge ranking unavailable; publishing ordinary dispatch');
+            }
+          }
+        }
         await Promise.all(claimed.map(async (event) => {
           try {
             if (event.kind === 'DISPATCH') {
-              const job = await queue.add('dispatch', { eventId: event.id }, {
-                jobId: event.id,
-                delay: Math.max(0, event.dueAt.getTime() - Date.now()),
-                attempts: 4,
-                backoff: { type: 'exponential', delay: 250 },
-                removeOnComplete: { age: 600, count: 50_000 },
-                removeOnFail: { age: 3_600, count: 10_000 }
-              });
+              const job = rankedJobs.get(event.id) ?? await queue.add('dispatch', { eventId: event.id }, jobOptions(event));
               // The same job ID survives relay crashes. A job that exhausted BullMQ
               // retries can be retried after its durable outbox lease becomes due.
               if (await job.getState() === 'failed') await job.retry('failed', { resetAttemptsMade: true });

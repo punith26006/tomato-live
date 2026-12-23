@@ -18,6 +18,29 @@ function numeric(name: string, fallback: number, min: number, max: number): numb
   return value;
 }
 
+function flag(name: string) {
+  const value = process.env[name] ?? 'false';
+  if (value !== 'true' && value !== 'false') throw new Error(`Invalid ${name}`);
+  return value === 'true';
+}
+
+export function dispatchOptions() {
+  const maxSize = numeric('BATCH_MAX_SIZE', 2, 1, 2);
+  if (!Number.isInteger(maxSize)) throw new Error('Invalid BATCH_MAX_SIZE');
+  return {
+    batch: {
+      enabled: flag('BATCH_ENABLED') && maxSize === 2,
+      maxDetourKm: numeric('BATCH_MAX_DETOUR_KM', 1.5, 0, 20),
+      maxDelayMinutes: numeric('BATCH_MAX_DELAY_MINUTES', 6, 0, 30),
+      maxPickupKm: numeric('BATCH_MAX_PICKUP_KM', 1, 0, 10)
+    },
+    surge: {
+      enabled: flag('SURGE_ENABLED'),
+      zoneDegrees: numeric('SURGE_ZONE_DEGREES', 0.03, 0.005, 1)
+    }
+  };
+}
+
 export function settings() {
   const databaseUrl = required('DATABASE_URL');
   return {

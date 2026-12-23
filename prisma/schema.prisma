@@ -96,6 +96,7 @@ model Offer {
   status    OfferStatus @default(PENDING)
   createdAt DateTime    @db.Timestamptz(3)
   expiresAt DateTime    @db.Timestamptz(3)
+  batchPlan Json?
 
   @@index([orderId, createdAt])
   @@index([riderId, status, expiresAt])

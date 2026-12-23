@@ -5,8 +5,8 @@ import { ApiError, atomic, Database, dbNow, lockOrder, publishLater } from './co
 import { Principal } from './auth';
 import { OrderInput, StatusInput } from './contracts';
 
-export const pickup = (order: Order) => ({ lat: order.pickupLat, lng: order.pickupLng });
-export const dropoff = (order: Order) => ({ lat: order.dropoffLat, lng: order.dropoffLng });
+export const pickup = (order: Pick<Order, 'pickupLat' | 'pickupLng'>) => ({ lat: order.pickupLat, lng: order.pickupLng });
+export const dropoff = (order: Pick<Order, 'dropoffLat' | 'dropoffLng'>) => ({ lat: order.dropoffLat, lng: order.dropoffLng });
 
 export function orderResponse(order: Order) {
   return {

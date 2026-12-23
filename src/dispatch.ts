@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Outbox, Prisma } from '@prisma/client';
-import { ApiError, atomic, Cache, Database, dbNow, lockOrder, lockRider, publishLater } from './common';
+import { ApiError, atomic, Cache, Database, dbNow, dispatchOptions, lockOrder, lockRider, publishLater, settings } from './common';
+import { planBatch, RouteOrder } from './batching';
+import { haversine } from './eta';
 import { LocationsService, onlineMs } from './locations';
 import { orderResponse, pickup, timeline } from './orders';
 import { count } from './operations';
@@ -15,6 +17,21 @@ async function load(tx: Prisma.TransactionClient, riderId: string, now: Date) {
       (SELECT count(*)::int FROM "Offer" WHERE "riderId" = ${riderId}::uuid AND status = 'PENDING' AND "expiresAt" > ${now}) AS reserved
   `;
   return row;
+}
+
+function routesInProgress(tx: Prisma.TransactionClient, riders: string[], now: Date) {
+  const ids = Prisma.join(riders.map((id) => Prisma.sql`${id}::uuid`));
+  return tx.$queryRaw<(RouteOrder & { serving: string })[]>`
+    SELECT o.id, o.status, o."pickupLat", o."pickupLng", o."dropoffLat", o."dropoffLng",
+      o."readyAt", o."promisedAt", o."riderId" AS serving
+    FROM "Order" o WHERE o."riderId" IN (${ids}) AND o.status IN ('READY', 'PICKED_UP')
+    UNION ALL
+    SELECT o.id, o.status, o."pickupLat", o."pickupLng", o."dropoffLat", o."dropoffLng",
+      o."readyAt", o."promisedAt", f."riderId" AS serving
+    FROM "Offer" f JOIN "Order" o ON o.id = f."orderId"
+    WHERE f."riderId" IN (${ids}) AND f.status = 'PENDING' AND f."expiresAt" > ${now}
+      AND o.status = 'READY' AND o."riderId" IS NULL
+  `;
 }
 
 @Injectable()
@@ -70,6 +87,7 @@ export class DispatchService {
   }
 
   async process(event: Outbox) {
+    const batch = dispatchOptions().batch;
     const before = await this.db.order.findUniqueOrThrow({ where: { id: event.orderId } });
     const nearby = before.status === 'READY' && !before.riderId ? await this.locations.nearest(pickup(before)) : [];
     return atomic(this.db, async (tx) => {
@@ -78,7 +96,7 @@ export class DispatchService {
         where: { id: event.id, processedAt: null },
         data: { processedAt: await dbNow(tx) }
       });
-      if (!claimed.count || order.status !== 'READY' || order.riderId) return 0;
+      if (!claimed.count || order.status !== 'READY' || order.riderId || !order.paidAt) return 0;
 
       const now = await dbNow(tx);
       const pending = await tx.offer.findFirst({
@@ -96,31 +114,56 @@ export class DispatchService {
       let expired: number | undefined;
       let due = newDue(now, 800 + Math.floor(Math.random() * 400));
       if (nearby.length) {
-        const [candidate] = await tx.$queryRaw<{ id: string }[]>`
-          SELECT actor.id
+        const ranked = await tx.$queryRaw<{ id: string; workload: number }[]>`
+          WITH candidates AS (
+          SELECT actor.id, work.workload, ranked.distance_rank, history.last IS NOT NULL AS retried
           FROM unnest(ARRAY[${Prisma.join(nearby.map(({ id }) => Prisma.sql`${id}::uuid`))}]::uuid[])
             WITH ORDINALITY AS ranked(id, distance_rank)
           JOIN "Actor" AS actor ON actor.id = ranked.id AND actor.role = 'rider'
           LEFT JOIN LATERAL (
             SELECT max("createdAt") AS last FROM "Offer" WHERE "orderId" = ${order.id}::uuid AND "riderId" = actor.id
           ) AS history ON true
-          WHERE (history.last IS NULL OR history.last <= ${newDue(now, -60_000)})
-            AND actor.capacity >
+          CROSS JOIN LATERAL (
+            SELECT (
               (SELECT count(*) FROM "Order" WHERE "riderId" = actor.id AND status IN ('READY', 'PICKED_UP'))
               + (SELECT count(*) FROM "Offer" WHERE "riderId" = actor.id AND status = 'PENDING' AND "expiresAt" > ${now})
-          ORDER BY (history.last IS NOT NULL), ranked.distance_rank
-          LIMIT 1
+            )::int AS workload
+          ) AS work
+          WHERE (history.last IS NULL OR history.last <= ${newDue(now, -60_000)})
+            AND LEAST(actor.capacity, ${batch.enabled ? 2 : 10}) > work.workload
+          ), shortlist AS (
+            (SELECT * FROM candidates ORDER BY retried, distance_rank LIMIT ${batch.enabled ? 24 : 1})
+            UNION
+            (SELECT * FROM candidates WHERE ${batch.enabled} AND workload = 0 ORDER BY retried, distance_rank LIMIT 1)
+          )
+          SELECT id, workload FROM shortlist ORDER BY retried, distance_rank
         `;
+        const locations = new Map(nearby.map((location) => [location.id, location]));
+        const busy = batch.enabled ? ranked.filter(({ workload }) => workload === 1).map(({ id }) => id) : [];
+        const routes = new Map(busy.length ? (await routesInProgress(tx, busy, now)).map((route) => [route.serving, route]) : []);
+        const candidate = ranked.find(({ id, workload }) => {
+          if (!batch.enabled || workload === 0) return true;
+          const peer = routes.get(id);
+          return peer && planBatch(locations.get(id)!, peer, order, now, batch);
+        });
         if (candidate) {
           const capacity = await lockRider(tx, candidate.id);
           expired = (await expire()).count;
+          const location = batch.enabled ? await this.locations.get(candidate.id) : locations.get(candidate.id);
           const checkedAt = await dbNow(tx);
-          const selected = nearby.find(({ id }) => id === candidate.id)!;
           const { assigned, reserved } = await load(tx, candidate.id, checkedAt);
-          if (assigned + reserved < capacity && checkedAt.getTime() - selected.seen_at < onlineMs) {
+          const total = assigned + reserved;
+          const hasSlot = total < (batch.enabled ? Math.min(2, capacity) : capacity);
+          const fresh = location && checkedAt.getTime() - location.seen_at < onlineMs
+            && (!batch.enabled || haversine(location, pickup(order)) <= settings().radiusKm);
+          const companions = batch.enabled && hasSlot && fresh && total === 1
+            ? await routesInProgress(tx, [candidate.id], checkedAt) : [];
+          const route = companions.length === 1 && location
+            ? planBatch(location, companions[0], order, checkedAt, batch) : undefined;
+          if (hasSlot && fresh && (!batch.enabled || total === 0 || route)) {
             due = newDue(checkedAt, offerMs);
             await tx.offer.create({
-              data: { orderId: order.id, riderId: candidate.id, createdAt: checkedAt, expiresAt: due }
+              data: { orderId: order.id, riderId: candidate.id, createdAt: checkedAt, expiresAt: due, batchPlan: route }
             });
             await timeline(tx, order, 'OFFER_CREATED', checkedAt, candidate.id);
           } else {

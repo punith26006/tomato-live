@@ -73,4 +73,14 @@ export class LocationsService {
       return [{ id, ...location, distance: haversine(point, location) }];
     }).filter(({ distance }) => distance <= radius).sort((a, b) => a.distance - b.distance);
   }
+
+  async recent() {
+    const ids = await this.cache.zrevrangebyscore(online, '+inf', Date.now() - onlineMs, 'LIMIT', 0, 1_000);
+    if (!ids.length) return [];
+    const values = await this.cache.mget(ids.map(locationKey));
+    return ids.flatMap((id, index) => {
+      const value = values[index];
+      return value ? [{ id, ...JSON.parse(value) as Location }] : [];
+    });
+  }
 }

@@ -5,7 +5,7 @@ export const heartbeatKey = 'tomato:worker:heartbeat';
 export const countersKey = 'tomato:operations:counters';
 export const workerStaleMs = 15_000;
 export const counterNames = ['relay_polls', 'dispatch_attempts', 'assignments', 'expired_offers',
-  'dispatch_failures', 'payment_failures', 'ai_failures'] as const;
+  'dispatch_failures', 'payment_failures', 'ai_failures', 'surge_ranked_jobs', 'surge_boosted_jobs'] as const;
 type Counter = typeof counterNames[number];
 
 export function count(cache: Cache, name: Counter, amount = 1) {

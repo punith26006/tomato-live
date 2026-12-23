@@ -51,6 +51,9 @@ export class OpsController implements OnModuleDestroy {
           SELECT EXISTS (
             SELECT 1 FROM pg_trigger WHERE tgname = 'tomato_outbox_insert'
               AND tgrelid = to_regclass('"Outbox"') AND tgenabled <> 'D'
+          ) AND EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('"Offer"')
+              AND attname = 'batchPlan' AND NOT attisdropped
           ) AS migrated
         `, this.cache.ping()
       ]);

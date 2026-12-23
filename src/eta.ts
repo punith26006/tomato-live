@@ -13,9 +13,13 @@ export function haversine(a: Coordinates, b: Coordinates) {
   return 6_371.0088 * 2 * Math.asin(Math.sqrt(Math.min(1, arc)));
 }
 
+export function travelMinutes(km: number) {
+  return km * roadMultiplier * 60 / normalSpeedKmH;
+}
+
 export function eta(order: Order, current: Coordinates | null, now = Date.now()) {
   if (order.status === 'DELIVERED') return 0;
-  const minutes = (from: Coordinates, to: Coordinates) => haversine(from, to) * roadMultiplier * 60 / normalSpeedKmH;
+  const minutes = (from: Coordinates, to: Coordinates) => travelMinutes(haversine(from, to));
   let estimate: number;
   switch (order.status) {
     case 'ACCEPTED': {
