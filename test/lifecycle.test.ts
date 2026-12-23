@@ -163,6 +163,21 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
       await reader.cancel();
       delete process.env.SSE_ACTOR_LIMIT;
     }
+    const reconnected = await fetch(`${base}/api/orders/${id}/track`, {
+      headers: { Authorization: auth(customer) }, signal: AbortSignal.timeout(5_000)
+    });
+    const newReader = reconnected.body!.getReader();
+    try {
+      let snapshot = '';
+      while (!snapshot.includes('"status":"DELIVERED"')) {
+        const { value, done } = await newReader.read();
+        if (done) throw new Error('Reconnect did not receive the current snapshot');
+        snapshot += Buffer.from(value).toString('utf8');
+      }
+      expect(snapshot).toContain('"eta_minutes":0');
+    } finally {
+      await newReader.cancel();
+    }
     const support = await api.post('/api/support/ask').set('Authorization', auth(customer))
       .send({ order_id: id, question: 'Where is my order?' }).expect(200);
     expect(support.body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback', eta_minutes: 0 });
@@ -355,5 +370,56 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     } finally {
       delete process.env.SSE_GLOBAL_LIMIT;
     }
+  });
+
+  it('enforces per-IP and per-actor limits, recovers expiry, and refuses traffic while Redis is disconnected', async () => {
+    const { customers: [customer, other], restaurants: [restaurant], riders: [rider] } = await actors(33);
+    const missing = randomUUID();
+    const cases = [
+      { name: 'ADMIN_LOGIN', first: 401, send: () => api.post('/api/auth/admin').send({ password: 'wrong-fixture-password' }) },
+      { name: 'EVAL', first: 201, send: () => api.post('/api/eval/actors').send({
+        customers: 0, restaurants: 0, riders: 0, near: { lat: 33, lng: 78.4867 }, rider_capacity: 1
+      }) },
+      { name: 'ORDERS', first: 201, send: () => create(customer, restaurant, randomUUID()) },
+      { name: 'LOCATION', first: 200, send: () => ping(rider, 33) },
+      { name: 'OFFERS', first: 200, send: () => api.get(`/api/riders/${rider.id}/offers`).set('Authorization', auth(rider)) },
+      { name: 'ACCEPT', first: 404, send: () => accept(rider, { order_id: missing, offer_id: missing }) },
+      { name: 'SUPPORT', first: 404, send: () => api.post('/api/support/ask').set('Authorization', auth(customer))
+        .send({ order_id: missing, question: 'Where is my order?' }) },
+      { name: 'TRACK', first: 404, send: () => api.get(`/api/orders/${missing}/track`).set('Authorization', auth(customer)) }
+    ];
+    for (const { name, first, send } of cases) {
+      const key = `RATE_${name}_PER_MINUTE`;
+      const previous = process.env[key];
+      process.env[key] = '1';
+      try {
+        if (name === 'EVAL') {
+          // The setup calls above share the local test IP. Start its next window.
+          for (const address of ['127.0.0.1', '::ffff:127.0.0.1', '::1']) await cache.del(`tomato:rate:eval:${address}`);
+        }
+        await send().expect(first);
+        const limited = await send().expect(429);
+        expect(limited.body.error).toMatchObject({ code: 'RATE_LIMITED', request_id: limited.headers['x-request-id'] });
+        expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+        if (name === 'ORDERS') {
+          await create(other, restaurant, randomUUID()).expect(201);
+          await cache.pexpire(`tomato:rate:orders:${customer.id}`, 1);
+          await sleep(15);
+          await send().expect(201);
+        }
+      } finally {
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      }
+    }
+    cache.disconnect();
+    try {
+      const unavailable = await ping(rider, 33).expect(503);
+      expect(unavailable.body.error.code).toBe('RATE_LIMIT_UNAVAILABLE');
+      expect(unavailable.headers['retry-after']).toBe('1');
+    } finally {
+      await cache.connect();
+    }
+    await ping(rider, 33).expect(200);
   });
 });

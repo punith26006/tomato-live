@@ -99,7 +99,7 @@ async function riderLoop(rider, index) {
   while (!stopped) {
     const now = Date.now();
     if (now >= nextPing) {
-      const step = Math.sin(now / 7_000 + index) * 0.001;
+      const step = Math.sin((performance.now() - started) / 7_000 + index) * 0.001;
       const sent = performance.now();
       const position = await call('location', `/api/riders/${rider.id}/location`, {
         actor: rider, json: { lat: near.lat + step, lng: near.lng + (index % 23) * 0.0001 }
@@ -181,6 +181,13 @@ if (process.env.TOMATO_VERIFY_DB === '1') {
       include: { offers: { orderBy: { createdAt: 'asc' } }, payments: true, timeline: true }
     });
     const activity = [];
+    const ordersById = new Map(orders.map((order) => [order.id, order]));
+    let batchOffers = 0;
+    let acceptedBatchOffers = 0;
+    let overlappingBatches = 0;
+    let estimatedDistanceSavedKm = 0;
+    let estimatedDetourKm = 0;
+    const waits = [];
     let violation = 0;
     let duplicatePayments = 0;
     let doubleAssignmentsInDb = 0;
@@ -192,6 +199,25 @@ if (process.env.TOMATO_VERIFY_DB === '1') {
       if (order.payments.filter((event) => event.applied).length !== 1) duplicatePayments++;
       if (order.readyAt && order.offers[0]) record('readyToOfferCreatedMs', order.offers[0].createdAt - order.readyAt);
       if (order.assignedAt && accepted[0]) record('offerCreatedToAcceptedMs', order.assignedAt - accepted[0].createdAt);
+      if (order.readyAt && order.assignedAt) {
+        const waiting = order.assignedAt - order.readyAt;
+        record('readyToAssignmentMs', waiting);
+        waits.push(waiting);
+      }
+      for (const offer of order.offers) {
+        const plan = offer.batchPlan;
+        if (!plan) continue;
+        batchOffers++;
+        if (offer.status !== 'ACCEPTED') continue;
+        acceptedBatchOffers++;
+        const companion = ordersById.get(plan.companionOrderId);
+        if (companion?.riderId !== offer.riderId || !companion.assignedAt || !companion.finishedAt
+          || !order.assignedAt || !order.finishedAt || companion.assignedAt >= order.finishedAt
+          || order.assignedAt >= companion.finishedAt) continue;
+        overlappingBatches++;
+        estimatedDistanceSavedKm += plan.savedKm;
+        estimatedDetourKm += plan.detourKm;
+      }
       for (const event of order.timeline) {
         if (event.event === 'RIDER_ASSIGNED') activity.push({ id: event.id, rider: event.actorId, delta: 1 });
         if (event.event === 'STATUS_CHANGED' && event.status === 'DELIVERED') {
@@ -212,7 +238,12 @@ if (process.env.TOMATO_VERIFY_DB === '1') {
       WHERE ord."restaurantId"=${restaurant.id}::uuid AND o."processedAt" IS NULL AND o."dueAt" <= clock_timestamp()
     `;
     database = { orders: orders.length, delivered: orders.filter(({ status }) => status === 'DELIVERED').length,
-      doubleAssignments: doubleAssignmentsInDb, duplicatePayments, capacityViolations: violation, peakRiderLoad, dueOutbox: due };
+      doubleAssignments: doubleAssignmentsInDb, duplicatePayments, capacityViolations: violation, peakRiderLoad, dueOutbox: due,
+      batchOffers, acceptedBatchOffers, overlappingBatches,
+      batchAcceptanceRate: batchOffers ? acceptedBatchOffers / batchOffers : null,
+      estimatedDistanceSavedKm: Number(estimatedDistanceSavedKm.toFixed(3)), estimatedDetourKm: Number(estimatedDetourKm.toFixed(3)),
+      averageWaitMs: waits.length ? Math.round(waits.reduce((sum, ms) => sum + ms) / waits.length) : null,
+      maxWaitMs: waits.length ? Math.max(...waits) : null };
   } finally {
     await db.$disconnect();
   }
