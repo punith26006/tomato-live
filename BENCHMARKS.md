@@ -1,5 +1,65 @@
 # Local benchmarks
 
+## Day 3 bonus comparison
+
+December 23, 2026. Each run used fresh PostgreSQL state and a separate Redis database, one Windows API, two Windows workers, and local Ubuntu WSL dependencies. Both ran 100 moving riders at five-second target cadence, 300 orders spread over 120 seconds, capacity two and the same simulator geometry. Identifiers, HTTP scheduling and host load varied. Each column is one observation.
+
+| Outcome | Both bonuses off | Both bonuses on |
+| --- | ---: | ---: |
+| Delivered / requested | 300 / 300 | 300 / 300 |
+| Failed orders | 0 | 0 |
+| Total completion time | 129.7 s | 134.2 s |
+| PostgreSQL double assignments / capacity violations / duplicate payment effects | 0 / 0 / 0 | 0 / 0 / 0 |
+| Peak rider workload | 2 | 2 |
+| Route-aware offers created / accepted | 0 / 0 | 157 / 157 |
+| Accepted offers with overlapping companion assignments | 0 | 151 |
+| Estimated shared distance saved / detour for overlaps | 0 / 0 km | 76.592 / 0 km |
+| Average / maximum READY-to-assignment wait | 1,456 / 7,044 ms | 1,966 / 7,314 ms |
+| Due outbox rows at end of workload | 0 | 0 |
+| BullMQ waiting / active / delayed / failed at subsequent scrape | 0 / 1 / 21 / 0 | 0 / 0 / 36 / 0 |
+| Combined relay poll count at scrape | 4,426 | 4,463 |
+| Surge-ranked / pressure-boosted due jobs | 0 / 0 | 0 / 0 |
+
+Batch offer acceptance was 100% in the enabled run, with 151 accepted pairs that overlapped in time. Distance totals use the route stored at reservation and compare against the two estimates from the same GPS origin. The simulator manually advances delivery status and records no road-distance telemetry. The regular load produced no relay claim with multiple due dispatch jobs eligible for surge ranking, so this measurement demonstrates route selection and baseline preservation under the combined configuration. It supplies no workload-level surge speedup evidence.
+
+| Latency in milliseconds | Off p50 / p95 / p99 | On p50 / p95 / p99 |
+| --- | ---: | ---: |
+| Create order | 208.9 / 1,548.9 / 1,915.6 | 555.0 / 1,809.9 / 2,001.1 |
+| Ingest GPS | 75.9 / 381.4 / 716.2 | 159.1 / 614.1 / 1,042.5 |
+| List offers | 47.9 / 475.9 / 654.1 | 143.5 / 536.2 / 765.2 |
+| Accept offer | 278.3 / 2,135.4 / 2,807.9 | 808.4 / 2,154.7 / 2,975.2 |
+| READY to offer creation | 155 / 868 / 1,023 | 353 / 955 / 1,543 |
+| Offer creation to acceptance | 633 / 4,128 / 5,673 | 1,170 / 4,083 / 5,860 |
+| READY to assignment | 856 / 4,846 / 6,138 | 1,580 / 4,930 / 6,403 |
+| GPS request to matching SSE frame | 24.2 / 119.7 / 119.7 | 83.2 / 351.2 / 351.2 |
+
+There were 9 matched SSE latency samples with flags off and 12 with flags on. About 34.1 versus 33.3 relay polls/s across the two workers is an approximate count-over-run estimate from periodic counters. The counts reflect traffic and recovery, not quiet polling.
+
+| Resource | Off peak process RSS / CPU time | On peak process RSS / CPU time |
+| --- | ---: | ---: |
+| API | 281.6 MiB / 78.6 s | 286.1 MiB / 70.7 s |
+| Worker 1 | 128.1 MiB / 13.2 s | 144.4 MiB / 13.2 s |
+| Worker 2 | 132.7 MiB / 14.9 s | 113.8 MiB / 13.6 s |
+
+CPU and RSS exclude PostgreSQL, Redis, the simulator, and host services. The flags-on run was 4.5 seconds slower overall and several latency percentiles were worse. Both Day 3 runs had higher latencies than the historical Day 2 run. Host load and query costs need further isolation before attributing the differences. Both bonuses remain off by default.
+
+### Concentrated-demand burst
+
+Three fresh runs used 8 riders and 60 orders released over 12 seconds within one zone. Each had two workers. PostgreSQL confirmed zero invariant violations and zero due outbox rows at the end of each run.
+
+| Outcome | Off | Batching only | Surge only |
+| --- | ---: | ---: | ---: |
+| Delivered / requested | 60 / 60 | 60 / 60 | 60 / 60 |
+| Total completion time | 35.9 s | 35.2 s | 34.2 s |
+| Average / p95 / max READY-to-assignment wait | 6,706 / 17,186 / 21,348 ms | 6,556 / 18,477 / 20,688 ms | 6,195 / 17,127 / 18,631 ms |
+| Route-aware offers accepted / overlapping | 0 / 0 | 50 / 37 | 0 / 0 |
+| Estimated distance saved in overlapping routes | 0 km | 19.073 km | 0 km |
+| Surge-ranked / pressure-boosted jobs | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The relay published due jobs separately in the burst runs, too. With one demand zone and zero recorded ranking decisions, the surge-only timing differences cannot be attributed to surge.
+
+In a separate controlled relay check, the low-demand zone had one order and two free slots. The hot zone had six orders and one free slot. Two due jobs were waiting when the relay started. Redis recorded two ranked jobs and one pressure boost. Inspection of the FIFO list showed the hot-zone job first even though its order was younger. After resuming the queue, each due job produced exactly one offer. This verifies actual queue ordering for a single claim. The December 24 audit should measure repeated multi-zone backlog under concurrent relays.
+
 ## Day 2 evaluation-sized run
 
 December 22, 2026. A Windows x64 laptop ran one API and two workers. PostgreSQL 16 and Redis 7 ran in local Ubuntu WSL. The simulator ran over loopback with 100 riders sending GPS every five seconds, capacity two, and 300 orders created across 120 seconds. It compared PostgreSQL order, offer, payment and timeline records after delivery.

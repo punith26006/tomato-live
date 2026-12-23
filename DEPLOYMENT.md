@@ -100,6 +100,10 @@ compose exec -T proxy caddy reload --config /etc/caddy/Caddyfile --force
 - Run 100 riders/300 orders over 120 seconds from another machine. Use the database invariant check only where a protected database URL is reachable, such as on the VM via an SSH session, never by opening PostgreSQL publicly. Record CPU credit balance, CPU use, process memory, swap activity, p95, active offers and due backlog. Switch to Azure if persistent throttle or memory pressure jeopardizes dispatch. Do not run expensive repeated loads blindly.
 - Confirm HTTPS renewal, Free Plan and balance daily through January. Review actual and forecast credit use at $50 and pause any new usage if the forecast approaches $75. AWS Budgets monitoring and notifications are free if available on the plan. Alerts do not stop usage automatically. Preserve the Elastic IP through the evaluator's window and plan an approved shutdown and IP release after it ends. Submission is manual. [AWS Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)
 
+## Bonus rollout
+
+Start the December 25 release with one worker and both bonus flags off. After the baseline smoke, use the same feature settings on every worker. During the approved rollout, compare the two-worker workload and watch host memory, CPU credits, swap, due outbox age and worker health. Revert the flags if the host cannot sustain the evaluator workload. The bonus migration is additive and must run before the release starts.
+
 ## Backup and rollback
 
 Take a bounded encrypted/off-host PostgreSQL custom-format dump before releases and periodically during evaluation. Use a protected path and consume standard snapshots only within the forecast. Redis AOF belongs on its named volume with noeviction. PostgreSQL is the business authority; lost cache locations need new authorized pings. Before restoring state in production, stop the API/worker, restore the dump to a separate sandbox schema/instance and verify state/locks, then follow a separately approved cutover plan. Never run `compose down -v` against production.

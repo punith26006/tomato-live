@@ -10,6 +10,8 @@ flowchart LR
     Relay --> Queue[BullMQ dispatch queue]
     Relay --> Redis
     Queue --> Worker[Dispatch worker]
+    Relay --> Surge[Optional order priority]
+    Worker --> Batch[Optional two-order route planning]
     Worker --> PG
     Worker --> Redis
     Redis --> API
@@ -64,6 +66,16 @@ sequenceDiagram
 The relay claims rows with `FOR UPDATE SKIP LOCKED` and records an attempt and recovery deadline. Each BullMQ job uses the stable outbox UUID. If publication succeeded before the relay lost its acknowledgement, reclaiming the lease can add the same ID without adding a second logical job. If a retained job is failed, a reclaimed event can retry it. Dispatch marks the event processed in the same transaction as its offer or next retry. Delayed jobs wake around the 30-second expiry. A timed-out rider is skipped in favor of an untried eligible rider and becomes eligible for a repeat offer after a 60-second cooldown.
 
 The outbox trigger sends PostgreSQL NOTIFY on commit. Workers LISTEN on a direct PostgreSQL session and wake the relay promptly. Notification loss cannot drop the durable row. Idle fallback polling backs off to one second, with the lease controlling when a failed publication can be reclaimed. The heartbeat expires in Redis if no worker keeps making relay progress. Queue depth, due outbox age and retries are admin metrics. See [BENCHMARKS.md](BENCHMARKS.md) for measured polling rather than treating the configuration as a benchmark.
+
+### Route-aware batching
+
+With `BATCH_ENABLED=true`, a rider with one occupied slot is eligible for a second offer when a compatible route exists. The enabled path caps workload at the lower of the rider's capacity and two. An unexpired pending offer counts as occupied. The worker looks at the first 24 ranked candidates and includes the nearest idle eligible candidate. Riders are still considered by the existing untried-first and distance order. Under the rider lock, it reads the load again, checks a fresh Redis position and recomputes the plan. It writes one offer for the new order with the selected stops and distance estimates. A companion cancellation or expiry frees capacity, and a remaining valid offer can proceed on its own.
+
+`planBatch` interleaves two pickup-before-dropoff lists. Two unpicked orders have six valid sequences. If a rider already picked up one order, that order has only a delivery stop and there are three sequences. Distances are Haversine sums. The time model uses 20 km/h, a 1.25 road multiplier and two minutes per pickup. Estimated savings compare the shared route with two solo routes from the same rider position. Detour compares shared distance with the longer solo route. The shortest feasible route must save distance, stay within 1.5 km detour and 6 minutes added time by default, and avoid causing a new promise breach. Orders waiting at least 60 seconds get at most 2 minutes of added time. Two remaining pickups must be within 1 km by default.
+
+### Surge-aware order priority
+
+With `SURGE_ENABLED=true`, the outbox relay ranks due dispatch jobs when it claims more than one. It samples up to 512 waiting paid orders and 1,000 recently seen rider positions. It counts unoccupied slots by zone, deducting active assignments and live reservations. A zone is a fixed 0.03° latitude/longitude grid cell by default. Each order scores `age_seconds + min(12, max(0, demand/free_slots - 1) × 3)` when a zone has capacity, and scores its age alone otherwise. Higher scores publish first within the group. Orders more than 12 seconds older retain precedence. Jobs enter BullMQ in one ordered write using the same durable IDs. On a ranking or bulk publication failure, the relay uses normal individual publication. Future expiry jobs keep their timers. The worker still chooses the closest suitable rider. Multiple relays and concurrent workers can interleave groups.
 
 ### Acceptance
 

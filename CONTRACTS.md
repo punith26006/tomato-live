@@ -18,6 +18,8 @@ All JSON requests use `Content-Type: application/json`. Identifiers in paths and
 
 Every order response contains `id`, `status`, `total`, owner and rider IDs, `payment_status`, `pickup`, `dropoff`, `created_at`, and `promised_at`. An idempotency key is scoped to one customer and one normalized order payload. A retry returns the current representation of the same order.
 
+Route-aware dispatch creates one offer per order. Each offer has its own 30-second expiry and acceptance. The route decision is stored internally. The evaluator's offer envelope remains `{offers:[{offer_id,order_id}]}`. Surge ranks waiting dispatch jobs and leaves order prices unchanged.
+
 The restaurant moves paid `PLACED` orders to `ACCEPTED` and then `READY`. The assigned rider moves `READY` to `PICKED_UP` and then `DELIVERED`. Admin can perform the same transitions. Customers can cancel `PLACED`, restaurants can cancel `PLACED` or `ACCEPTED`, and admins can cancel any order before pickup. Cancellation releases outstanding offers and carrying capacity. Delivery and cancellation are terminal.
 
 The payment signature header is `X-Signature: t=<unix seconds>,v1=<hex>`. Compute the HMAC-SHA256 over the decimal timestamp, a dot, and the exact raw body bytes. A repeated valid event has no payment effect. The same event ID with changed order or amount conflicts. A different valid event for an already-paid order is recorded with no second effect. Stale signatures receive 401, regardless of prior processing.
