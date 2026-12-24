@@ -120,9 +120,9 @@ jobs:
           printf acme-probe > "$RUNNER_TEMP/acme/.well-known/acme-challenge/test-file"
           sed -i 's|^PUBLIC_HOST=.*|PUBLIC_HOST=127.0.0.1|; s|^CADDY_CONFIG=.*|CADDY_CONFIG=./deploy/Caddyfile.ip|' "$TOMATO_ENV_FILE"
           docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml up -d --no-deps --force-recreate proxy
-          test "$(curl --fail --silent --retry 4 --retry-connrefused http://127.0.0.1:18080/.well-known/acme-challenge/test-file)" = acme-probe
-          TOMATO_URL=https://127.0.0.1:18443 NODE_EXTRA_CA_CERTS="$certs/fullchain.pem" TOMATO_SMOKE_LAT=25.5 \
+          TOMATO_URL=https://127.0.0.1:18443 NODE_EXTRA_CA_CERTS="$certs/fullchain.pem" TOMATO_SMOKE_LAT=25.5 TOMATO_SMOKE_HEARTBEAT=1 \
             node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
+          test "$(curl --fail --silent --show-error http://127.0.0.1:18080/.well-known/acme-challenge/test-file)" = acme-probe
       - if: failure()
         run: docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml logs --tail 50
       - if: always()

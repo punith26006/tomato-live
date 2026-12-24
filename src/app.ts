@@ -6,6 +6,7 @@ import { APP_GUARD, NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { JwtModule } from '@nestjs/jwt';
 import { ApiBearerAuth, ApiCreatedResponse, ApiExtension, ApiHeader, ApiOkResponse, ApiTags, DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { Prisma } from '@prisma/client';
 import { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
 import { collectDefaultMetrics, Histogram } from 'prom-client';
@@ -187,18 +188,24 @@ class Errors implements ExceptionFilter {
       return;
     }
     const parserType = error instanceof Error && 'type' in error ? error.type : undefined;
-    const status = error instanceof HttpException ? error.getStatus()
+    const databaseCode = error instanceof Prisma.PrismaClientKnownRequestError ? error.code
+      : error instanceof Prisma.PrismaClientInitializationError ? error.errorCode : undefined;
+    const databaseUnavailable = databaseCode !== undefined
+      && ['P1001', 'P1002', 'P1017', 'P2024', 'P2028', 'P2034'].includes(databaseCode);
+    const status = error instanceof HttpException ? error.getStatus() : databaseUnavailable ? 503
       : parserType === 'entity.too.large' ? 413
       : parserType === 'entity.parse.failed' || parserType === 'request.size.invalid' ? 400
       : parserType === 'charset.unsupported' || parserType === 'encoding.unsupported' ? 415 : 500;
-    const code = error instanceof ApiError ? error.code
+    const code = error instanceof ApiError ? error.code : databaseUnavailable ? 'DATABASE_UNAVAILABLE'
       : ({ 400: 'INVALID_INPUT', 401: 'UNAUTHORIZED', 403: 'FORBIDDEN', 404: 'NOT_FOUND',
         413: 'BODY_TOO_LARGE', 415: 'UNSUPPORTED_MEDIA_TYPE' })[status] ?? 'INTERNAL_ERROR';
-    const message = error instanceof HttpException && status < 500 ? error.message
+    const message = databaseUnavailable ? 'Database temporarily unavailable'
+      : error instanceof HttpException && status < 500 ? error.message
       : status === 413 ? 'Request body exceeds 32 KiB' : 'Request could not be completed';
     if (error instanceof ApiError && error.retryAfter) response.setHeader('Retry-After', error.retryAfter);
+    if (databaseUnavailable) response.setHeader('Retry-After', '1');
     if (request.method === 'POST' && request.path === '/api/payments/webhook') count(this.cache, 'payment_failures');
-    if (status >= 500) log.error({ error: error instanceof Error ? error.name : 'unknown', requestId }, 'Request failed');
+    if (status >= 500) log.error({ error: error instanceof Error ? error.name : 'unknown', databaseCode, requestId }, 'Request failed');
     response.status(status).json({ error: { code, message, request_id: requestId } });
   }
 }

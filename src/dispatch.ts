@@ -103,7 +103,7 @@ export class DispatchService {
         where: { orderId: order.id, status: 'PENDING', expiresAt: { gt: now } }
       });
       if (pending) {
-        await publishLater(tx, order.id, 'DISPATCH', pending.expiresAt);
+        await publishLater(tx, order.id, 'DISPATCH', pending.expiresAt, now);
         return 0;
       }
 
@@ -172,7 +172,7 @@ export class DispatchService {
         }
       }
       expired ??= (await expire()).count;
-      await publishLater(tx, order.id, 'DISPATCH', due);
+      await publishLater(tx, order.id, 'DISPATCH', due, now);
       return expired;
     });
   }

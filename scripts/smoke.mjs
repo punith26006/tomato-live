@@ -46,6 +46,7 @@ async function* frames(response) {
       buffer = buffer.slice(boundary + 2);
       const data = text.split('\n').find((line) => line.startsWith('data: '));
       if (text.includes('event: tracking') && data) yield JSON.parse(data.slice(6));
+      if (text.includes('event: heartbeat') && data === 'data: {}') yield { heartbeat: true };
     }
   }
 }
@@ -119,6 +120,10 @@ async function nextMatching(predicate) {
 }
 try {
   await nextMatching((value) => value.rider_id === rider.id);
+  if (process.env.TOMATO_SMOKE_HEARTBEAT === '1') {
+    await nextMatching((value) => value.heartbeat === true);
+    console.log('SSE heartbeat received');
+  }
   const start = performance.now();
   const moved = { lat: coordinates.lat + 0.008, lng: coordinates.lng };
   const delivered = nextMatching((value) => Math.abs((value.rider_location?.lat ?? 0) - moved.lat) < 0.000001)

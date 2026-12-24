@@ -128,8 +128,8 @@ export async function lockRider(tx: Prisma.TransactionClient, id: string) {
   return row.capacity;
 }
 
-export function publishLater(tx: Prisma.TransactionClient, orderId: string, kind: 'DISPATCH' | 'TRACK', dueAt: Date) {
-  return tx.outbox.create({ data: { orderId, kind, dueAt, nextPublish: new Date() } });
+export function publishLater(tx: Prisma.TransactionClient, orderId: string, kind: 'DISPATCH' | 'TRACK', dueAt: Date, nextPublish = dueAt) {
+  return tx.outbox.create({ data: { orderId, kind, dueAt, nextPublish } });
 }
 
 export const orderTopic = 'tomato:tracking:orders';

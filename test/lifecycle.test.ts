@@ -310,7 +310,8 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     const { customers: [customer], restaurants: [restaurant], riders: [rider] } = await actors(24);
     await ping(rider, 24).expect(200);
     const id = await ready(customer, restaurant);
-    const claimed = (await claimOutbox(db)).find((event) => event.orderId === id && event.kind === 'DISPATCH');
+    const claimed = await waitFor(async () =>
+      (await claimOutbox(db)).find((event) => event.orderId === id && event.kind === 'DISPATCH'));
     expect(claimed).toBeDefined();
     expect(await queue.getJob(claimed!.id)).toBeUndefined();
     await db.outbox.update({ where: { id: claimed!.id }, data: { nextPublish: new Date(0) } });
