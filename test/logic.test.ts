@@ -1,7 +1,8 @@
-import { Order } from '@prisma/client';
+import { Order, Prisma } from '@prisma/client';
 import { createHmac } from 'node:crypto';
 import { eta, haversine } from '../src/eta';
 import { verifySignature } from '../src/payments';
+import { atomic, Database } from '../src/common';
 
 describe('signed raw webhook', () => {
   const secret = 'a-local-fixture';
@@ -28,5 +29,33 @@ describe('ETA', () => {
     expect(eta(order, null)).toBeNull();
     expect(eta(order, { ...from, lng: from.lng - 0.03 })).toBeGreaterThan(eta(order, from)!);
     expect(eta({ ...order, status: 'DELIVERED' }, null)).toBe(0);
+  });
+});
+
+describe('transaction start timeout', () => {
+  const timeout = () => new Prisma.PrismaClientKnownRequestError('Transaction timed out', {
+    code: 'P2028', clientVersion: 'test'
+  });
+
+  it('retries a timeout before executing business logic', async () => {
+    const work = jest.fn(async () => 'done');
+    const transaction = jest.fn((callback: (tx: object) => Promise<string>) => callback({}))
+      .mockRejectedValueOnce(timeout());
+    const db = { $transaction: transaction } as unknown as Database;
+    await expect(atomic(db, work)).resolves.toBe('done');
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(work).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not rerun the callback after an ambiguous timeout', async () => {
+    const work = jest.fn(async () => 'done');
+    const transaction = jest.fn(async (callback: (tx: object) => Promise<string>) => {
+      await callback({});
+      throw timeout();
+    });
+    const db = { $transaction: transaction } as unknown as Database;
+    await expect(atomic(db, work)).rejects.toMatchObject({ code: 'P2028' });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(work).toHaveBeenCalledTimes(1);
   });
 });

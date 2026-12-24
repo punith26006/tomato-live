@@ -1,3 +1,7 @@
+{
+	default_sni {$PUBLIC_HOST}
+}
+
 http://{$PUBLIC_HOST} {
 	handle /.well-known/acme-challenge/* {
 		root * /srv/acme

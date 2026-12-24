@@ -11,15 +11,23 @@ RUN npm run build
 FROM build AS production-dependencies
 RUN npm prune --omit=dev --ignore-scripts
 
-FROM debian:trixie-slim AS runtime
+FROM postgres:16-alpine AS postgres-runtime
+RUN apk upgrade --no-cache && apk add --no-cache su-exec && ln -sf /sbin/su-exec /usr/local/bin/gosu
+
+FROM redis:7.4-alpine AS redis-runtime
+RUN apk upgrade --no-cache
+
+FROM caddy:2-alpine AS proxy-runtime
+RUN apk upgrade --no-cache
+
+FROM gcr.io/distroless/cc-debian13:nonroot AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates openssl libstdc++6 && groupadd --gid 1000 node && useradd --uid 1000 --gid node --no-create-home node && rm -rf /var/lib/apt/lists/*
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
-COPY --from=production-dependencies --chown=node:node /app/node_modules ./node_modules
-COPY --from=build --chown=node:node /app/node_modules/.prisma ./node_modules/.prisma
-COPY --from=build --chown=node:node /app/dist ./dist
-COPY --chown=node:node package.json package-lock.json ./
-USER node
+COPY --from=production-dependencies --chown=nonroot:nonroot /app/node_modules ./node_modules
+COPY --from=build --chown=nonroot:nonroot /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=build --chown=nonroot:nonroot /app/dist ./dist
+COPY --chown=nonroot:nonroot package.json package-lock.json ./
+USER nonroot
 EXPOSE 3000
 CMD ["node", "dist/main.js"]

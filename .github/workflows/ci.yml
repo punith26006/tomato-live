@@ -88,14 +88,14 @@ jobs:
       - name: Build production and release images
         run: |
           docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml config --quiet
-          docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml build --pull api migrate
+          docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml build --pull api migrate postgres redis proxy
           test "$(docker image inspect tomato-live:local --format '{{.Architecture}}')" = "${{ matrix.architecture }}"
       - name: Smoke production containers and Redis restart
         run: |
           compose() { docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml "$@"; }
           compose up -d
           node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
-          compose exec -T api node -e "const a=require('node:assert/strict');a.notEqual(process.getuid(),0);a.throws(()=>require.resolve('jest'))"
+          compose exec -T api node -e "const a=require('node:assert/strict');a.notEqual(process.getuid(),0);a.throws(()=>require.resolve('jest'));a.equal(require('node:child_process').spawnSync('npm',['--version']).error?.code,'ENOENT')"
           compose stop redis
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health/ready)" = 503
           compose start redis

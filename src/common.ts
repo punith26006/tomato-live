@@ -94,15 +94,20 @@ export class Cache extends Redis implements OnModuleDestroy {
 
 export async function atomic<T>(db: Database, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
+    let entered = false;
     try {
-      return await db.$transaction(work, {
+      return await db.$transaction((tx) => {
+        entered = true;
+        return work(tx);
+      }, {
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
         maxWait: 2_000,
         timeout: 5_000
       });
     } catch (error) {
       const retryable = error instanceof Prisma.PrismaClientKnownRequestError
-        && (error.code === 'P2034' || (error.code === 'P2010' && ['40P01', '40001'].includes(String(error.meta?.code))));
+        && (error.code === 'P2034' || (error.code === 'P2028' && !entered)
+          || (error.code === 'P2010' && ['40P01', '40001'].includes(String(error.meta?.code))));
       if (!retryable || attempt >= 2) throw error;
       await sleep(15 * 2 ** attempt + Math.random() * 10);
     }

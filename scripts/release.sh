@@ -47,7 +47,7 @@ case "${1:-}" in
   up)
     permcheck
     compose config --quiet
-    compose build api migrate
+    compose build --pull api migrate postgres redis proxy
     validate
     compose up -d --no-build
     health
