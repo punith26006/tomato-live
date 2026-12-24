@@ -6,6 +6,7 @@ const orderCount = Number(process.env.TOMATO_ORDERS ?? 200);
 const riderCount = Number(process.env.TOMATO_RIDERS ?? 100);
 const creationSeconds = Number(process.env.TOMATO_CREATION_SECONDS ?? 40);
 const streamEvery = Number(process.env.TOMATO_SSE_EVERY ?? 0);
+const offerPollMs = Number(process.env.TOMATO_OFFER_POLL_MS ?? 400);
 const secret = process.env.WEBHOOK_SECRET;
 const near = { lat: 17.385, lng: 78.4867 };
 const capacity = 2;
@@ -27,8 +28,9 @@ let stopped = false;
 if (!secret || !Number.isInteger(orderCount) || orderCount < 1 || orderCount > 3_000
     || !Number.isInteger(riderCount) || riderCount < 1 || riderCount > 1_000
     || !Number.isFinite(creationSeconds) || creationSeconds < 1 || creationSeconds > 1800
-    || !Number.isInteger(streamEvery) || streamEvery < 0 || streamEvery > 3000) {
-  throw new Error('Set WEBHOOK_SECRET and valid simulator counts and creation window');
+    || !Number.isInteger(streamEvery) || streamEvery < 0 || streamEvery > 3000
+    || !Number.isInteger(offerPollMs) || offerPollMs < 400 || offerPollMs > 5_000) {
+  throw new Error('Set WEBHOOK_SECRET and valid simulator counts, creation window and offer poll interval');
 }
 
 function record(series, value) {
@@ -39,17 +41,24 @@ function record(series, value) {
 
 async function call(series, path, { actor, json, headers, raw, conflict = false } = {}) {
   const start = performance.now();
-  const response = await fetch(new URL(path, base), {
-    method: json || raw ? 'POST' : (path.endsWith('/accept') ? 'POST' : 'GET'),
-    headers: {
-      ...(actor ? { Authorization: `Bearer ${actor.token}` } : {}),
-      ...(json || raw ? { 'Content-Type': 'application/json' } : {}),
-      ...headers
-    },
-    body: raw ?? (json ? JSON.stringify(json) : undefined),
-    signal: AbortSignal.timeout(12_000)
-  });
-  const body = await response.json();
+  let response;
+  let body;
+  try {
+    response = await fetch(new URL(path, base), {
+      method: json || raw ? 'POST' : (path.endsWith('/accept') ? 'POST' : 'GET'),
+      headers: {
+        ...(actor ? { Authorization: `Bearer ${actor.token}` } : {}),
+        ...(json || raw ? { 'Content-Type': 'application/json' } : {}),
+        ...headers
+      },
+      body: raw ?? (json ? JSON.stringify(json) : undefined),
+      signal: AbortSignal.timeout(12_000)
+    });
+    body = await response.json();
+  } catch (error) {
+    const context = response ? ` (HTTP ${response.status})` : '';
+    throw new Error(`${series} did not receive a complete JSON response${context}: ${error.name}`);
+  }
   record(series, performance.now() - start);
   if (conflict && response.status === 409) return null;
   if (!response.ok) throw new Error(`${series} failed (${response.status}): ${body.error?.code ?? 'unknown'}`);
@@ -97,6 +106,7 @@ const change = (actor, id, status) => call('orderStatus', `/api/orders/${id}/sta
 async function riderLoop(rider, index) {
   const active = new Map();
   let nextPing = 0;
+  let nextPoll = 0;
   await sleep(index % 100 * 10);
   while (!stopped) {
     const now = Date.now();
@@ -116,6 +126,11 @@ async function riderLoop(rider, index) {
         delivered.add(id);
       }
     }
+    if (offerPollMs > 400 && Date.now() < nextPoll) {
+      await sleep(400);
+      continue;
+    }
+    nextPoll = Date.now() + offerPollMs;
     for (const offer of (await call('offers', `/api/riders/${rider.id}/offers`, { actor: rider })).offers) {
       if (active.has(offer.order_id)) continue;
       const order = await call('accept', `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`, { actor: rider, conflict: true });
