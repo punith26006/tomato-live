@@ -6,13 +6,13 @@ import { LocationsService } from './locations';
 export const zoneFor = ({ lat, lng }: Coordinates, width: number) =>
   `${Math.floor((lat + 90) / width)}:${Math.floor((lng + 180) / width)}`;
 
-export function dispatchScore(ageSeconds: number, demand: number, slots: number) {
-  return ageSeconds + (slots > 0 ? Math.min(12, Math.max(0, demand / slots - 1) * 3) : 0);
+export function dispatchScore(ageSeconds: number, demand: number, slots: number, threshold = 1) {
+  return ageSeconds + (slots > 0 ? Math.min(12, Math.max(0, demand / slots - threshold) * 3) : 0);
 }
 
 type WaitingOrder = { id: string; lat: number; lng: number; readyAt: Date };
 
-export async function rankDueDispatch(db: Database, locations: LocationsService, events: Outbox[], width: number, batching: boolean) {
+export async function rankDueDispatch(db: Database, locations: LocationsService, events: Outbox[], width: number, batching: boolean, threshold = 1) {
   const ids = [...new Set(events.map(({ orderId }) => orderId))];
   const [online, waiting, current] = await Promise.all([
     locations.recent(),
@@ -55,7 +55,7 @@ export async function rankDueDispatch(db: Database, locations: LocationsService,
     const orders = (demand.get(zone) ?? 0) + (sampled.has(order.id) ? 0 : 1);
     const free = supply.get(zone) ?? 0;
     const age = Math.max(0, (now - at) / 1_000);
-    return [order.id, { at, score: dispatchScore(age, orders, free), boosted: free > 0 && orders > free }];
+    return [order.id, { at, score: dispatchScore(age, orders, free, threshold), boosted: free > 0 && orders / free > threshold }];
   }));
   const ranked = [...events].sort((a, b) => {
     const left = scores.get(a.orderId);

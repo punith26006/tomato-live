@@ -4,6 +4,8 @@ import { JwtService } from '@nestjs/jwt';
 import { Queue } from 'bullmq';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { EventEmitter } from 'node:events';
+import type { Response } from 'express';
 import request from 'supertest';
 import { createApp } from '../src/app';
 import { atomic, Cache, Database } from '../src/common';
@@ -11,6 +13,7 @@ import { LocationsService } from '../src/locations';
 import { dispatchQueue, heartbeatKey } from '../src/operations';
 import { claimOutbox } from '../src/outbox';
 import { startWorker } from '../src/worker';
+import { TrackingService } from '../src/tracking';
 
 interface Actor { id: string; token: string }
 interface Actors { customers: Actor[]; restaurants: Actor[]; riders: Actor[] }
@@ -184,6 +187,8 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
 
     process.env.AI_PROVIDER = 'gemini';
     const previousKey = process.env.GEMINI_API_KEY;
+    const previousRpm = process.env.AI_REQUESTS_PER_MINUTE;
+    process.env.AI_REQUESTS_PER_MINUTE = '8';
     process.env.GEMINI_API_KEY = 'provider-test-fixture';
     const provider = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       steps: [
@@ -222,10 +227,17 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
           expect(body).toMatchObject({ status: 'DELIVERED', mode: 'grounded_fallback' });
         });
       expect(provider).toHaveBeenCalledTimes(5);
+      provider.mockResolvedValueOnce(new Response(null, { status: 429 }));
+      const limited = await api.post('/api/support/ask').set('Authorization', auth(customer))
+        .send({ order_id: id, question: 'Where is my order?' }).expect(200);
+      expect(limited.body).toMatchObject({ status: 'DELIVERED', eta_minutes: 0, mode: 'grounded_fallback' });
+      expect(provider).toHaveBeenCalledTimes(6);
     } finally {
       provider.mockRestore();
       if (previousKey) process.env.GEMINI_API_KEY = previousKey;
       else delete process.env.GEMINI_API_KEY;
+      if (previousRpm === undefined) delete process.env.AI_REQUESTS_PER_MINUTE;
+      else process.env.AI_REQUESTS_PER_MINUTE = previousRpm;
       process.env.AI_PROVIDER = 'off';
     }
   });
@@ -421,5 +433,40 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
       await cache.connect();
     }
     await ping(rider, 33).expect(200);
+  });
+
+  it('enforces JWT expiry and gives consistent errors for bad identifiers and malformed JSON', async () => {
+    const { customers: [customer], riders: [rider] } = await actors(41);
+    const id = randomUUID();
+    const route = `/api/orders/${id}`;
+    const jwt = app.get(JwtService);
+    const expired = jwt.sign({ sub: customer.id, role: 'customer' }, { expiresIn: -1 });
+    const wrongSignature = jwt.sign({ sub: customer.id, role: 'customer' }, { secret: randomBytes(32).toString('hex') });
+    for (const token of [expired, wrongSignature, 'malformed-jwt']) {
+      const rejected = await api.get(route).set('Authorization', `Bearer ${token}`).expect(401);
+      expect(rejected.body.error).toMatchObject({ code: 'UNAUTHORIZED', request_id: rejected.headers['x-request-id'] });
+    }
+    const invalid = await api.get('/api/orders/not-a-uuid').set('Authorization', auth(customer)).expect(400);
+    expect(invalid.body.error).toMatchObject({ code: 'INVALID_INPUT', request_id: invalid.headers['x-request-id'] });
+    const malformed = await api.post(`/api/riders/${rider.id}/location`).set('Authorization', auth(rider))
+      .set('Content-Type', 'application/json').send('{"lat":').expect(400);
+    expect(malformed.body.error).toMatchObject({ code: 'INVALID_INPUT', request_id: malformed.headers['x-request-id'] });
+  });
+
+  it('releases a tracking slot when the HTTP response reports backpressure', async () => {
+    const { customers: [customer], restaurants: [restaurant] } = await actors(42);
+    const { body } = await create(customer, restaurant, randomUUID()).expect(201);
+    const tracker = app.get(TrackingService);
+    const before = tracker.activeConnections;
+    const sink = Object.assign(new EventEmitter(), {
+      destroyed: false, writableEnded: false, set: jest.fn(), flushHeaders: jest.fn(), end: jest.fn(),
+      write: jest.fn((chunk: string) => !chunk.includes('event: tracking'))
+    });
+    await tracker.connect(body.id, { sub: customer.id, role: 'customer', exp: Math.floor(Date.now() / 1000) + 60 },
+      sink as unknown as Response);
+    expect(sink.end).toHaveBeenCalledTimes(1);
+    expect(tracker.activeConnections).toBe(before);
+    sink.emit('close');
+    expect(tracker.activeConnections).toBe(before);
   });
 });

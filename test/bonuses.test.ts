@@ -43,6 +43,7 @@ describe('bonus dispatch rules', () => {
   it('bounds surge pressure and leaves age as the deciding factor for old orders', () => {
     expect(dispatchScore(2, 1, 4)).toBe(2);
     expect(dispatchScore(2, 3, 1)).toBe(8);
+    expect(dispatchScore(2, 3, 1, 3)).toBe(2);
     expect(dispatchScore(2, 4, 0)).toBe(2);
     expect(dispatchScore(15, 1, 4)).toBeGreaterThan(dispatchScore(2, 100, 1));
   });

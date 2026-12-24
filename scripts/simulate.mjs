@@ -5,6 +5,7 @@ const base = process.env.TOMATO_URL ?? 'http://127.0.0.1:3000';
 const orderCount = Number(process.env.TOMATO_ORDERS ?? 200);
 const riderCount = Number(process.env.TOMATO_RIDERS ?? 100);
 const creationSeconds = Number(process.env.TOMATO_CREATION_SECONDS ?? 40);
+const streamEvery = Number(process.env.TOMATO_SSE_EVERY ?? 0);
 const secret = process.env.WEBHOOK_SECRET;
 const near = { lat: 17.385, lng: 78.4867 };
 const capacity = 2;
@@ -25,7 +26,8 @@ let stopped = false;
 
 if (!secret || !Number.isInteger(orderCount) || orderCount < 1 || orderCount > 3_000
     || !Number.isInteger(riderCount) || riderCount < 1 || riderCount > 1_000
-    || !Number.isFinite(creationSeconds) || creationSeconds < 1 || creationSeconds > 600) {
+    || !Number.isFinite(creationSeconds) || creationSeconds < 1 || creationSeconds > 1800
+    || !Number.isInteger(streamEvery) || streamEvery < 0 || streamEvery > 3000) {
   throw new Error('Set WEBHOOK_SECRET and valid simulator counts and creation window');
 }
 
@@ -146,7 +148,7 @@ try {
     });
     if (created.has(order.id)) duplicateOrders++;
     created.add(order.id);
-    if (index < 12) streams.push(watch(customer, order.id).catch((error) => {
+    if (streamEvery ? index % streamEvery === 0 : index < 12) streams.push(watch(customer, order.id).catch((error) => {
       if (!tracking.signal.aborted) console.error(error.message);
     }));
     const raw = JSON.stringify({ id: randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: 500 } });

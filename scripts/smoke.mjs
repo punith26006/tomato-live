@@ -52,20 +52,36 @@ async function* frames(response) {
 
 await waitUntilReady();
 const spec = await call('/openapi.json');
+for (const [method, path] of [
+  ['post', '/api/orders'], ['post', '/api/orders/{id}/status'], ['post', '/api/riders/{id}/location'],
+  ['get', '/api/riders/{id}/offers'], ['post', '/api/riders/{id}/offers/{offerId}/accept'],
+  ['get', '/api/orders/{id}'], ['get', '/api/orders/{id}/track'], ['post', '/api/eval/actors'],
+  ['post', '/api/payments/webhook'], ['post', '/api/support/ask']
+]) assert.ok(spec.paths[path]?.[method], `Missing ${method} ${path}`);
 assert.ok(spec.paths['/api/orders'].post.responses['201']);
+assert.ok(spec.paths['/api/orders'].post.parameters.some(({ name }) => name.toLowerCase() === 'idempotency-key'));
+assert.ok(spec.paths['/api/payments/webhook'].post.parameters.some(({ name }) => name.toLowerCase() === 'x-signature'));
 assert.ok(spec.paths['/api/orders/{id}/track'].get.responses['200'].content['text/event-stream']);
 const docs = await fetch(new URL('/docs', base), { signal: AbortSignal.timeout(10_000) });
 assert.ok(docs.ok);
 await docs.arrayBuffer();
-const { customers: [customer], restaurants: [restaurant], riders: [rider] } = await call('/api/eval/actors', {
+const actorEnvelope = await call('/api/eval/actors', {
   status: 201,
   body: { customers: 1, restaurants: 1, riders: 1, near: coordinates, rider_capacity: 2 }
 });
+assert.deepEqual(Object.keys(actorEnvelope).sort(), ['customers', 'restaurants', 'riders']);
+const { customers: [customer], restaurants: [restaurant], riders: [rider] } = actorEnvelope;
+for (const actor of [customer, restaurant]) assert.deepEqual(Object.keys(actor).sort(), ['id', 'token']);
+assert.deepEqual(Object.keys(rider).sort(), ['capacity', 'id', 'token']);
+assert.equal(rider.capacity, 2);
 const riderPath = `/api/riders/${rider.id}`;
 await call(`${riderPath}/location`, { actor: rider, body: coordinates });
 const idempotency = { 'Idempotency-Key': randomUUID() };
 const body = { restaurant_id: restaurant.id, total: 500, dropoff: { lat: 21.512, lng: 78.483 } };
 const order = await call('/api/orders', { actor: customer, body, headers: idempotency, status: 201 });
+assert.equal(order.status, 'PLACED');
+assert.equal(order.total, 500);
+assert.match(order.id, /^[a-f0-9-]{36}$/i);
 assert.equal((await call('/api/orders', { actor: customer, body, headers: idempotency })).id, order.id);
 const orderPath = `/api/orders/${order.id}`;
 const change = (actor, state) => call(`${orderPath}/status`, { actor, body: { status: state } });
@@ -81,10 +97,13 @@ await change(restaurant, 'READY');
 let offer;
 const offerDeadline = Date.now() + 12_000;
 while (!offer && Date.now() < offerDeadline) {
-  offer = (await call(`${riderPath}/offers`, { actor: rider })).offers.find((entry) => entry.order_id === order.id);
+  const envelope = await call(`${riderPath}/offers`, { actor: rider });
+  assert.deepEqual(Object.keys(envelope), ['offers']);
+  offer = envelope.offers.find((entry) => entry.order_id === order.id);
   if (!offer) await sleep(100);
 }
 assert.ok(offer, 'Worker did not create a matching offer');
+assert.deepEqual(Object.keys(offer).sort(), ['offer_id', 'order_id']);
 await call(`${riderPath}/offers/${offer.offer_id}/accept`, { actor: rider, method: 'POST' });
 const stream = await fetch(new URL(`${orderPath}/track`, base), {
   headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(20_000)

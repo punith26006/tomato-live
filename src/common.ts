@@ -36,7 +36,8 @@ export function dispatchOptions() {
     },
     surge: {
       enabled: flag('SURGE_ENABLED'),
-      zoneDegrees: numeric('SURGE_ZONE_DEGREES', 0.03, 0.005, 1)
+      zoneDegrees: numeric('SURGE_ZONE_DEGREES', 0.03, 0.005, 1),
+      pressureThreshold: numeric('SURGE_PRESSURE_THRESHOLD', 1, 0.25, 8)
     }
   };
 }
@@ -54,6 +55,7 @@ export function settings() {
     adminPasswordHash: process.env.ADMIN_PASSWORD_HASH ?? '',
     evalEnabled: process.env.EVAL_ENABLED === 'true',
     radiusKm: numeric('DISPATCH_RADIUS_KM', 5, 0.1, 50),
+    workerConcurrency: Math.trunc(numeric('WORKER_CONCURRENCY', 12, 1, 32)),
     sseGlobalLimit: Math.trunc(numeric('SSE_GLOBAL_LIMIT', 1_000, 1, 10_000)),
     sseActorLimit: Math.trunc(numeric('SSE_ACTOR_LIMIT', 10, 1, 1_000)),
     proxyHops: Math.trunc(numeric('TRUST_PROXY_HOPS', 0, 0, 2)),

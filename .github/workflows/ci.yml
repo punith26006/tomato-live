@@ -63,6 +63,7 @@ jobs:
           webhook="$(openssl rand -hex 32)"
           for value in "$pg" "$redis" "$jwt" "$webhook"; do echo "::add-mask::$value"; done
           envfile="$RUNNER_TEMP/tomato-compose.env"
+          umask 077
           mkdir -p "$RUNNER_TEMP/certs" "$RUNNER_TEMP/acme"
           cat > "$envfile" <<EOF
           POSTGRES_PASSWORD=$pg
@@ -99,6 +100,29 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/health/ready)" = 503
           compose start redis
           TOMATO_SMOKE_LAT=23.5 node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
+      - name: Verify release settings and restore an isolated backup
+        if: matrix.architecture == 'amd64'
+        run: |
+          bash -n scripts/release.sh
+          bash scripts/release.sh validate
+          bash scripts/release.sh health
+          backup="$RUNNER_TEMP/tomato-restore-test.dump"
+          bash scripts/release.sh backup "$backup"
+          test "$(bash scripts/release.sh restore-check "$backup" | tail -n1)" = 2
+          rm -f -- "$backup"
+      - name: Verify the IP certificate proxy and HTTPS SSE
+        if: matrix.architecture == 'amd64'
+        run: |
+          certs="$RUNNER_TEMP/certs/live/tomato-live"
+          mkdir -p "$certs" "$RUNNER_TEMP/acme/.well-known/acme-challenge"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' \
+            -addext 'subjectAltName=IP:127.0.0.1' -keyout "$certs/privkey.pem" -out "$certs/fullchain.pem"
+          printf acme-probe > "$RUNNER_TEMP/acme/.well-known/acme-challenge/test-file"
+          sed -i 's|^PUBLIC_HOST=.*|PUBLIC_HOST=127.0.0.1|; s|^CADDY_CONFIG=.*|CADDY_CONFIG=./deploy/Caddyfile.ip|' "$TOMATO_ENV_FILE"
+          docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml up -d --no-deps --force-recreate proxy
+          test "$(curl --fail --silent --retry 4 --retry-connrefused http://127.0.0.1:18080/.well-known/acme-challenge/test-file)" = acme-probe
+          TOMATO_URL=https://127.0.0.1:18443 NODE_EXTRA_CA_CERTS="$certs/fullchain.pem" TOMATO_SMOKE_LAT=25.5 \
+            node --env-file="$TOMATO_ENV_FILE" scripts/smoke.mjs
       - if: failure()
         run: docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml logs --tail 50
       - if: always()

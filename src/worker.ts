@@ -37,7 +37,7 @@ export async function startWorker() {
       count(cache, 'dispatch_attempts');
       count(cache, 'expired_offers', await dispatch.process(event));
     }
-  }, { connection, concurrency: 12 });
+  }, { connection, concurrency: config.workerConcurrency });
   worker.on('error', (error) => log.error({ error: error.name }, 'BullMQ worker error'));
   worker.on('failed', (_job, error) => {
     count(cache, 'dispatch_failures');
@@ -60,7 +60,8 @@ export async function startWorker() {
           const due = claimed.filter((event) => event.kind === 'DISPATCH' && event.dueAt.getTime() <= Date.now());
           if (due.length > 1) {
             try {
-              const { ranked, boosted } = await rankDueDispatch(db, locations, due, bonuses.surge.zoneDegrees, bonuses.batch.enabled);
+              const { ranked, boosted } = await rankDueDispatch(db, locations, due, bonuses.surge.zoneDegrees,
+                bonuses.batch.enabled, bonuses.surge.pressureThreshold);
               const jobs = await queue.addBulk(ranked.map((event) => ({
                 name: 'dispatch', data: { eventId: event.id }, opts: jobOptions(event)
               })));
