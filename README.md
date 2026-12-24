@@ -36,6 +36,8 @@ In a second terminal, run `npm run start:worker`. The API and worker load the sa
 | `BATCH_ENABLED`, `BATCH_MAX_SIZE` | Route-aware dispatch is opt-in. Size defaults to 2. A size of 1 disables batching. |
 | `BATCH_MAX_DETOUR_KM`, `BATCH_MAX_DELAY_MINUTES`, `BATCH_MAX_PICKUP_KM` | Defaults are 1.5 km, 6 minutes and 1 km. |
 | `SURGE_ENABLED`, `SURGE_ZONE_DEGREES` | Order priority is opt-in. Zone width defaults to 0.03 degrees. |
+| `SURGE_PRESSURE_THRESHOLD` | Minimum waiting-orders-to-free-slots ratio for a boost. Defaults to 1. |
+| `WORKER_CONCURRENCY` | Concurrent BullMQ jobs per worker. Defaults to 12. |
 | `HOST`, `PORT` | API listener, default `0.0.0.0:3000` |
 
 ## Walk through a delivery
@@ -64,7 +66,7 @@ TOMATO_INTEGRATION=1 npm test
 
 PowerShell uses `$env:TOMATO_INTEGRATION = '1'` before `npm.cmd test`.
 
-With the API and worker running and evaluation actors enabled, run `npm run simulate` for 200 orders, 100 moving riders, and up to 12 tracking streams. Set `TOMATO_ORDERS=300` and `TOMATO_CREATION_SECONDS=120` for the evaluation-sized scenario. The simulator uses signed mock payments and reports observed latencies and client-side assignment invariant checks.
+With the API and worker running and evaluation actors enabled, run `npm run simulate` for 200 orders, 100 moving riders, and up to 12 tracking streams. Set `TOMATO_ORDERS=300` and `TOMATO_CREATION_SECONDS=120` for the evaluation-sized scenario. The simulator uses signed mock payments and reports observed latencies and client-side assignment invariant checks. With a private test database URL, `TOMATO_VERIFY_DB=1` adds durable checks for double assignment, capacity, payment replay and backlog. `TOMATO_OFFER_POLL_MS` varies offer polling independently for load experiments. Its default is 400 ms, and the GPS target remains five seconds.
 
 ## Deployment and feature status
 
@@ -85,5 +87,7 @@ Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, wo
 3. Restart the local API so it loads the new values. With the worker running against a disposable sandbox, run `TOMATO_SMOKE_NATIVE_AI=1 node --env-file=.env scripts/smoke.mjs`. On PowerShell, set `$env:TOMATO_SMOKE_NATIVE_AI='1'` before running the Node command. Both questions must return `llm_tools`. To verify ops classification, also ask the delay question against a genuinely overdue test record with a known payment or restaurant state. The fallback remains available when the key is absent or quota is exhausted.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for workload evidence and [Day 3 verification](DAY_3.md) for the bonus tests and walkthrough. Turn either dispatch flag off and restart the workers to return that decision to its default behavior. Live verification remains pending. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
+
+The [Day 4 audit](DAY_4.md) traces each evaluator requirement. See the [interview guide](INTERVIEW_GUIDE.md) to follow a delivery through the actual code and the [submission draft](SUBMISSION.md) for the final verification checklist.
 
 See [contracts](CONTRACTS.md), [architecture](ARCHITECTURE.md), and [AI usage](AI_USAGE.md).

@@ -1,5 +1,7 @@
 # AI usage
 
+On Day 4 Codex reviewed evaluator contracts and concurrency, ran local and CI checks, added production release and recovery checks, and drafted the source-grounded interview guide. Hosted provider evidence is recorded separately from test fixtures and deterministic support.
+
 On Day 3 Codex implemented and reviewed route search, workload checks, surge ranking, the dispatch relay integration, regression fixtures, and benchmark instrumentation. For the walkthrough, trace a second-order offer through the locked capacity check, then explain how the surge score changes which order enters the dispatch queue first.
 
 Codex assisted with the Day 1 implementation and review. It generated the NestJS API, Prisma schema and initial migration, Redis GEO ingestion, BullMQ dispatch and outbox, tracking and support modules, tests, CI configuration, and project documentation. An early SQLite draft was discarded after npm access was established and the requested stack became available.

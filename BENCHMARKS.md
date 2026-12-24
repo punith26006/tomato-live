@@ -1,5 +1,133 @@
 # Local benchmarks
 
+## Day 4 constrained release audit
+
+December 24, 2026. The production stack included Caddy, NestJS, PostgreSQL 16, Redis 7.4 and two BullMQ workers. Each comparison used fresh synthetic orders and separate volumes. The target was 100 moving riders, one GPS update every five seconds per rider, 300 order starts over 120 seconds, and rider capacity two. The concentrated stress case used the same riders and 300 starts over 30 seconds. The offer-poll loop initially targeted 400 ms between iterations. The Redis admission limits stayed enabled across the flag comparisons to preserve the production contract. `Off` means both dispatch bonuses are off.
+
+The final Linux AMD64 images ran under Docker Desktop with two logical CPUs shared by all services, 1,488 MiB total steady-state memory caps, six jobs per worker and eight Prisma connections per process. The caps included 384 MiB PostgreSQL, 160 MiB Redis, 352 MiB API, 80 MiB Caddy and 256 MiB per worker. This reserves a nominal 560 MiB of a 2 GiB host for the OS and Docker. Docker statistics omit host services and measure live container memory rather than process RSS. CPU percentage uses 100% per logical CPU. Brief sampled totals can overshoot 200% because the service samples cover slightly different windows. Connection counts include the PostgreSQL sampling session. This environment does not emulate EC2 CPU credits, production TLS networking or native ARM64 performance.
+
+### Earlier CPU quota tests
+
+The initial per-service fractions summed to 1.99 vCPUs. Batching-only and surge-only completed. The flags-off run aborted on accept HTTP 500. The flags-on run reached 300 assignments but exited without a complete simulator result. The burst stopped at a payment HTTP 500. All five runs of the lean interim image under the same fractions stopped on database HTTP 503 and logged Prisma `P2028`. An intermediate time-budget and pool experiment completed the flags-off workload in 178.5 seconds with zero assignment, capacity or duplicate payment violations, one due outbox row at the DB snapshot, and a 56.7-second READY-to-offer p95. Under the same intermediate settings the flags-on run still stopped with 503.
+
+| Completed under initial fractions | Batching only | Surge only |
+| --- | ---: | ---: |
+| Delivered / requested | 300 / 300 | 300 / 300 |
+| Total time | 132.6 s | 133.4 s |
+| Double assignments / capacity violations / duplicate payments | 0 / 0 / 0 | 0 / 0 / 0 |
+| Due outbox rows | 0 | 0 |
+| Accepted batch offers / overlapping pairs | 152 / 151 | 0 / 0 |
+| Estimated distance saved | 77.686 km | 0 km |
+| Ranked / boosted jobs | 0 / 0 | 14 / 0 |
+| Create p95 | 2,100.1 ms | 1,804.4 ms |
+| READY to offer creation p95 | 1,565 ms | 1,074 ms |
+
+### Shared-two-CPU comparison on the final image
+
+Each cell is one fresh run targeting the same evaluator scenario. The second series moved the simulator into a Linux container on a separate CPU pair and called Caddy on the Docker network. The persistent database timeouts in that series rule out Windows HTTP port forwarding as the only cause. Counts in a failed cell are assignments observed at abort. A complete database audit is available only for runs that returned a result.
+
+| Dispatch flags | Windows client through published port | Linux client through Caddy on the Compose network |
+| --- | --- | --- |
+| Both off | Client timed out. 24 assignments at the final scrape. | Status HTTP 503 with Prisma `P2028`. 194 assignments. |
+| Batching only | **300/300 delivered** in 136.1 s. | Status HTTP 503 with `P2028`. 83 assignments. |
+| Surge only | Status HTTP 503 with `P2028`. 142 assignments. | **300/300 delivered** in 147.2 s. |
+| Both on | Status HTTP 503 with `P2028`. 158 assignments. | **300/300 delivered** in 145.4 s. |
+| Burst, flags off, 300 in 30 s | Client timed out and the app logged `P2028`. Nine assignments. | Payment HTTP 503 with `P2028`. 13 assignments. |
+
+The completed runs each recorded 300 successful orders, zero failed orders, zero double assignments, zero capacity violations, zero duplicate payment effects, peak rider workload two, and zero due outbox events at the database snapshot. Their delivery throughput was 2.20, 2.04 and 2.06 orders per second respectively, including the delivery tail. The simulator actively drives statuses and its routes have no measured road telemetry.
+
+| Milliseconds, p50 / p95 / p99 | Batch · Windows | Surge · Linux | Both · Linux |
+| --- | ---: | ---: | ---: |
+| Create | 666.1 / 1,682 / 5,729.1 | 1,304.8 / 4,270.4 / 5,659.6 | 2,837.2 / 4,215.2 / 4,864.7 |
+| Ingest GPS | 257.4 / 1,488.7 / 4,086.1 | 248.6 / 1,685.4 / 3,099.7 | 249.7 / 1,135 / 2,882.3 |
+| Accept offer | 921.9 / 1,931 / 2,299.7 | 1,616.2 / 4,747.7 / 6,547.1 | 3,163.6 / 4,582.2 / 5,973.3 |
+| READY to first offer creation | 326 / 790 / 1,181 | 423 / 1,157 / 1,508 | 455 / 1,035 / 1,482 |
+| READY to assignment | 2,040 / 5,842 / 7,006 | 4,166 / 12,856 / 14,384 | 6,093 / 12,046 / 13,377 |
+| GPS request to matching SSE frame | 687.7 / 5,395.7 / 5,395.7 | 418.6 / 773.9 / 773.9 | 789.2 / 4,017.3 / 4,017.3 |
+| Matched SSE samples | 14 | 13 | 14 |
+
+| Resource or feature | Batch · Windows | Surge · Linux | Both · Linux |
+| --- | ---: | ---: | ---: |
+| Combined CPU sampled mean / peak | 145.4% / 203.3% | 159.3% / 197.9% | 158.5% / 207.1% |
+| Combined memory peak | 344.2 MiB | 332.3 MiB | 360.6 MiB |
+| API / PostgreSQL / Redis peak memory | 96.9 / 109.6 / 6.2 MiB | 85.4 / 108.7 / 7.1 MiB | 105.0 / 114.4 / 11.2 MiB |
+| Worker 1 / worker 2 / Caddy peak memory | 52.8 / 72.9 / 29.2 MiB | 61.1 / 69.5 / 36.0 MiB | 51.1 / 50.2 / 33.0 MiB |
+| Database sessions peak / active peak | 22 / 2 | 23 / 1 | 22 / 5 |
+| Final BullMQ waiting / active / delayed / failed | 0 / 0 / 0 / 0 | 0 / 0 / 18 / 0 | 0 / 0 / 8 / 0 |
+| Relay polls, combined count / approximate polls per second | 4,224 / 31.0 | 4,150 / 28.2 | 4,067 / 28.0 |
+| Accepted batch offers / overlapping pairs | 153 / 149 | 0 / 0 | 189 / 157 |
+| Estimated shared distance saved / detour | 75.786 / 0 km | 0 / 0 km | 79.633 / 0 km |
+| Surge ranked / boosted | 0 / 0 | 4 / 0 | 10 / 0 |
+
+Relay rates approximate each post-run counter over simulator time. They include traffic and idle recovery. Queue snapshots distinguish waiting work from scheduled expiry jobs. The ordinary workload used a single restaurant and gave no measured zone benefit. Global pressure and geographic ranking are tested separately below.
+
+In a separate idle sample, two final-code workers completed 60 relay polls in 30.01 seconds against an empty schema, about **1.00 outbox claim per second per worker**. This count is for the relay claim, while health and heartbeat work have their own checks.
+
+### Baseline repeat and tuning checks
+
+A fresh flags-off repeat using the Linux client and the same six jobs per worker succeeded after the main comparison. It delivered 300 of 300 in **138.1 seconds**, about **2.17 orders per second** over the run, with no assignment, capacity or payment violations and zero due outbox rows. Peak rider load was two. The final BullMQ snapshot was zero waiting, zero active, 28 delayed and zero failed. The combined relay counter was 4,061, approximately 29.4 polls/s. Sampled CPU averaged 161.9% and peaked at 215.9%. Peak memory was 359.9 MiB. PostgreSQL reached 22 sessions and two active sessions.
+
+| Repeat metrics in milliseconds | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Create | 2,739.9 | 4,665.8 | 7,683.6 |
+| Ingest GPS | 250.3 | 1,498.7 | 5,619.7 |
+| Accept offer | 2,963.2 | 4,674.7 | 5,981.2 |
+| READY to first offer creation | 400 | 908 | 1,691 |
+| READY to assignment | 5,906 | 12,345 | 15,093 |
+| GPS request to matching SSE frame, 14 samples | 1,002.9 | 3,709.8 | 3,709.8 |
+
+Every dispatch flag configuration completed the 300 orders at least once across the series. The repeated timeouts prevent treating any configuration as reliably qualified. With two jobs instead of six per worker, surge-only delivered 300 in 145.8 seconds with the same zero violations and zero due backlog. Off, batching, both and stress failed with database 503. A separate 1,000 ms offer-poll target retained the same GPS target and order count. All five cases still failed with database 503. These tuning checks show that reducing one type of background work alone did not eliminate transaction timeouts.
+
+### Four-CPU control with unchanged memory limits
+
+To test CPU pressure, the Linux client repeated the flags-off runs with four shared logical CPUs and the same 1,488 MiB total memory caps. Both completed with zero double assignments, rider-capacity violations, duplicate payment effects and due outbox rows at the snapshot.
+
+| Outcome | 300 starts over 120 s | 300 starts over 30 s |
+| --- | ---: | ---: |
+| Delivered / requested | 300 / 300 | 300 / 300 |
+| Total completion time | 127.6 s | 46.5 s |
+| Rate over the full run | 2.35/s | 6.45/s |
+| Create p95 | 355.3 ms | 2,011.4 ms |
+| GPS p95 | 196.4 ms | 244.8 ms |
+| Accept p95 | 473.2 ms | 2,154.3 ms |
+| READY to offer p95 | 277 ms | 630 ms |
+| Matching GPS-to-SSE p95 / samples | 1,151.1 ms / 10 | 514.9 ms / 13 |
+| CPU sampled mean / peak | 205.4% / 307.8% | 223.8% / 315.1% |
+| Container memory peak | 349.5 MiB | 383.8 MiB |
+| PostgreSQL sessions peak / active peak | 18 / 3 | 27 / 4 |
+| BullMQ waiting / active / delayed / failed | 0 / 0 / 43 / 0 | 0 / 2 / 122 / 0 |
+
+The control used more than two cores in measured samples, while peak container memory remained well below its cap. The timing difference supports CPU pressure as the main observed capacity constraint. These local bursts supply no sustained rated throughput or evidence of 50,000 daily orders.
+
+### Thirty-minute soaks
+
+The final shared-two-CPU release delivered **600 of 600 in 1,804.5 seconds** with 100 riders and 600 starts over 1,800 seconds. The simulator recorded 34,013 GPS responses, 422 SSE frames and 72 matched GPS-to-SSE samples. PostgreSQL found zero double assignments, capacity violations and duplicate payment effects. Peak rider workload was two. The database result and the final metric samples both showed zero due outbox events. The last queue scrape showed **0 waiting, 0 active, 7 scheduled, 0 failed**. The high-frequency tail samples showed zero open SSE connections and pending outbox rows falling from ten to seven after the workload. Scheduled expiry work remained ahead of its deadline.
+
+| Final-soak latency in milliseconds | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Create | 143 | 1,069 | 1,989.1 |
+| Ingest GPS | 79.8 | 496.1 | 1,454.8 |
+| Accept | 197.3 | 1,041.8 | 1,773.1 |
+| READY to offer creation | 147 | 611 | 1,006 |
+| READY to assignment | 610 | 2,034 | 3,558 |
+| GPS request to matching SSE | 93.2 | 536.2 | 1,517.6 |
+
+During 29 Docker samples, memory was 248.3 MiB at the first sample, 348.9 MiB at peak and 336.6 MiB at the end. API, PostgreSQL and Redis peaks were 127.2, 84.9 and 11.3 MiB respectively. Worker peaks were 65.9 and 63.6 MiB. Caddy peaked at 25.3 MiB. Combined CPU averaged 141.7%, with a sampled peak of 226.9%. The final workers reported 14,974 relay polls, about 8.3/s combined. Database sessions peaked at 17 and stayed at 17 in the last sample, with one active on that sample. There were no sampled API restarts or OOM kills. In 44 protected metrics samples the due backlog peaked at one, the waiting queue stayed at zero, the delayed queue peaked at 11, and the SSE connection count alternated between zero and one before finishing at zero. The sample shows bounded operation across this window. The soak's creation load was about 0.33 orders per second and the benchmark comparison peaked at 2.5 order starts per second by design.
+
+The initial fractional-CPU stack also delivered all **600 orders in 1,819.2 seconds** with 100 riders, 32,425 GPS responses, 428 SSE frames and 82 matched samples. PostgreSQL found the same zero violations. It saw one due outbox row at the workload snapshot. The final metrics scrape had zero due or pending rows, zero SSE connections and zero waiting, active, delayed or failed jobs. Across 29 samples, memory rose from 251.3 MiB to a 375.0 MiB peak and ended at 319.4 MiB. Sessions peaked and ended at 15, with one active at the end. The API showed zero sampled restarts or OOMs. The 22 protected samples showed at most two due rows, one SSE connection and 11 delayed jobs.
+
+### Two-worker surge demonstration
+
+Three isolated waves paired a low zone with one waiting order and two available slots against a hot zone with six waiting orders and one available slot. The low-zone order was four seconds older. A paused real BullMQ queue exposed the FIFO order before dispatch. The hot-zone job was first in all three waves, with six ranked jobs and three boosts. After resume there were six offers, six acceptances, one publication attempt per event, and zero due outbox events. The fixture used both dispatch flags, a fresh database schema, a dedicated Redis database and two real workers.
+
+| Wave | READY-to-offer, low / hot | Due-to-offer, low / hot |
+| --- | ---: | ---: |
+| 1 | 5,799 / 1,806 ms | 4,799 / 4,806 ms |
+| 2 | 4,518 / 530 ms | 3,518 / 3,530 ms |
+| 3 | 4,481 / 450 ms | 3,481 / 3,450 ms |
+
+The fixture backdated both due rows by three seconds and the low-zone READY time by four seconds. All recorded due-to-offer values include that setup. FIFO precedence applies at publication within a claim. Parallel execution can complete either job first, which occurred in this sample. The timing demonstrates ordering behavior in a controlled scenario and supplies no surge speedup estimate.
+
 ## Day 3 bonus comparison
 
 December 23, 2026. Each run used fresh PostgreSQL state and a separate Redis database, one Windows API, two Windows workers, and local Ubuntu WSL dependencies. Both ran 100 moving riders at five-second target cadence, 300 orders spread over 120 seconds, capacity two and the same simulator geometry. Identifiers, HTTP scheduling and host load varied. Each column is one observation.

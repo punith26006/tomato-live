@@ -67,6 +67,8 @@ The relay claims rows with `FOR UPDATE SKIP LOCKED` and records an attempt and r
 
 The outbox trigger sends PostgreSQL NOTIFY on commit. Workers LISTEN on a direct PostgreSQL session and wake the relay promptly. Notification loss cannot drop the durable row. Idle fallback polling backs off to one second, with the lease controlling when a failed publication can be reclaimed. The heartbeat expires in Redis if no worker keeps making relay progress. Queue depth, due outbox age and retries are admin metrics. See [BENCHMARKS.md](BENCHMARKS.md) for measured polling rather than treating the configuration as a benchmark.
 
+New intents use the transaction's PostgreSQL time for immediate relay eligibility. Expiry and retry intents keep a separate future due time. This avoids relying on the API and PostgreSQL wall clocks agreeing at the moment READY commits.
+
 ### Route-aware batching
 
 With `BATCH_ENABLED=true`, a rider with one occupied slot is eligible for a second offer when a compatible route exists. The enabled path caps workload at the lower of the rider's capacity and two. An unexpired pending offer counts as occupied. The worker looks at the first 24 ranked candidates and includes the nearest idle eligible candidate. Riders are still considered by the existing untried-first and distance order. Under the rider lock, it reads the load again, checks a fresh Redis position and recomputes the plan. It writes one offer for the new order with the selected stops and distance estimates. A companion cancellation or expiry frees capacity, and a remaining valid offer can proceed on its own.

@@ -18,6 +18,8 @@ All JSON requests use `Content-Type: application/json`. Identifiers in paths and
 
 Every order response contains `id`, `status`, `total`, owner and rider IDs, `payment_status`, `pickup`, `dropoff`, `created_at`, and `promised_at`. An idempotency key is scoped to one customer and one normalized order payload. A retry returns the current representation of the same order.
 
+Recognized transient database failures return `503 DATABASE_UNAVAILABLE` with `Retry-After: 1`. For a write whose outcome is uncertain, use the same order idempotency key, payment event ID or offer ID for operations designed to be retried. Read current state before repeating a status transition.
+
 Route-aware dispatch creates one offer per order. Each offer has its own 30-second expiry and acceptance. The route decision is stored internally. The evaluator's offer envelope remains `{offers:[{offer_id,order_id}]}`. Surge ranks waiting dispatch jobs and leaves order prices unchanged.
 
 The restaurant moves paid `PLACED` orders to `ACCEPTED` and then `READY`. The assigned rider moves `READY` to `PICKED_UP` and then `DELIVERED`. Admin can perform the same transitions. Customers can cancel `PLACED`, restaurants can cancel `PLACED` or `ACCEPTED`, and admins can cancel any order before pickup. Cancellation releases outstanding offers and carrying capacity. Delivery and cancellation are terminal.
