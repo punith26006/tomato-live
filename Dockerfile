@@ -18,7 +18,7 @@ FROM redis:7.4-alpine AS redis-runtime
 RUN apk upgrade --no-cache
 
 FROM caddy:2-alpine AS proxy-runtime
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache && apk del --no-cache curl
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS runtime
 WORKDIR /app
