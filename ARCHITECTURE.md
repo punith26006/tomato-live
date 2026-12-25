@@ -1,5 +1,7 @@
 # Tomato Live architecture
 
+The public deployment runs on a single ARM64 EC2 instance. Caddy terminates HTTPS and streams events from one NestJS API process. Two BullMQ worker processes consume the same dispatch queue and emit distinct health pulses. PostgreSQL 16 and Redis 7.4 run on the private Compose network with named volumes. PostgreSQL owns order, payment, offer and outbox state. Redis keeps candidate location, freshness, queue transport and admission controls. The API calls Gemini for tool selection, then reads and formats the authorized facts in the application. [Deployment and observed recovery](LIVE_VERIFICATION.md)
+
 PostgreSQL order mutations read the order under `FOR UPDATE`. The locking query returns the row used for the state and ownership checks, so the transaction can skip a second read. The database transaction log distinguishes acquisition failures from failures after the callback starts. The published acceptance, expiry and capacity rules stay the same. [Transaction helper](src/common.ts) · [Operating evidence](BENCHMARKS.md#day-5-transaction-timeout-investigation)
 
 ```mermaid

@@ -4,9 +4,18 @@ Start with one paid order and follow the data. A customer creates it, a signed w
 
 ## Practice a 20-minute walkthrough
 
-Spend two minutes on that end-to-end flow, five on dispatch and expiry, four on GPS and SSE, three on payment and idempotency, three on support grounding, and three on test evidence and deployment trade-offs. Keep a paid order, an expired-offer case and the source for `atomic`, `lockOrder` and `storePing` ready to point to. If asked about capacity, give the measured workload and the repeated transaction timeouts along with the completed runs. [Recorded results](BENCHMARKS.md)
+| Time | What to show and explain |
+| --- | --- |
+| 0–2 min | Open public Swagger and trace one paid order from creation to the customer stream. The single EC2 host runs Caddy, the API, two workers, PostgreSQL and Redis. |
+| 2–7 min | Show the READY transaction, outbox claim and BullMQ job ID. Walk through order, rider and offer locks. Explain the 30-second expiry, capacity reserved by pending offers, and the database's uniqueness backstop. |
+| 7–11 min | Trace a GPS update through the Redis script and GEO candidate query. Explain 60-second freshness, ETA based on speed and stop time, and the SSE heartbeat and reconnect snapshot. |
+| 11–14 min | Use one order creation replay and the payment webhook to explain customer-scoped keys, raw-body signature validation, timestamp tolerance and one applied payment per order. |
+| 14–17 min | Use the live support example. Gemini chose status, ETA and location tools, and the backend fetched and formatted the facts under the original caller's authorization. Show the ops delay tool and deterministic fallback branch. |
+| 17–20 min | Compare measured public runs. Explain the batching detour and capacity checks, the surge age and pressure score, Redis rate limits, and recovery at Standard CPU credits on a 2 GiB host. |
 
-For a mock interview, trace the database write that happens on READY, then explain what would break if the worker published before that transaction committed. Next trace two accepts on different orders competing for one rider's final slot. Show the expiry predicate and describe how SSE obtains a fresh snapshot after reconnect. Finally, compare `grounded_fallback` with a provider-selected tool and explain why the local provider fixture and the live hosted result require separate evidence. Close by identifying which measurements the public host must still reproduce. [Day 5 evidence](DAY_5.md)
+Bring a paid order, the expired-offer case and the source for `atomic`, `lockOrder` and `storePing`. For performance, explain that the first two public runs delivered 300 each and PostgreSQL traced the second run's 30-second tail to twelve offers to riders from the prior cohort. A GPS presence cooldown isolates the next load test. [Recorded results](BENCHMARKS.md#december-25-public-https-baseline)
+
+For a mock interview, trace the database write that happens on READY, then explain what would break if the worker published before that transaction committed. Next trace two accepts on different orders competing for one rider's final slot. Show the expiry predicate and describe how SSE obtains a fresh snapshot after reconnect. Finally, compare `grounded_fallback` with a provider-selected tool. Identify the separate provider log and application assertion for each of the four verified Gemini calls. [Day 5 evidence](LIVE_VERIFICATION.md)
 
 For a performance follow-up, explain that Prisma can time out waiting to acquire a transaction before the callback runs. In the reproduced capped burst, PostgreSQL still had server-wide connection headroom, but open transactions and locks occupied connections while the API CPU quota throttled its process. Show how `lockOrder` returns the row directly and how `atomic` reports the phase and limits retries. Use the shared-CPU results and the capped failure as separate observations. [Transaction probe results](BENCHMARKS.md#day-5-transaction-timeout-investigation)
 
@@ -21,7 +30,7 @@ For a performance follow-up, explain that Prisma can time out waiting to acquire
 
 ## Architecture from first principles
 
-A modular monolith keeps the business rules in one TypeScript codebase. Two processes let HTTP handling and asynchronous work progress independently. PostgreSQL is authoritative for records that must survive a restart and uphold relationships. Its indexes locate order history, pending offers, rider assignments and due outbox rows. Redis handles short-lived rider positions, atomic counters and pub/sub. GEO searches return nearby candidates without requiring a PostgreSQL write for each ping. BullMQ provides delayed jobs, retry backoff and multiple workers over the same Redis instance.
+A modular monolith keeps the business rules in one TypeScript codebase. The API process and two worker replicas let HTTP handling and asynchronous work progress independently. PostgreSQL is authoritative for records that must survive a restart and uphold relationships. Its indexes locate order history, pending offers, rider assignments and due outbox rows. Redis handles short-lived rider positions, atomic counters and pub/sub. GEO searches return nearby candidates without requiring a PostgreSQL write for each ping. BullMQ provides delayed jobs, retry backoff and multiple workers over the same Redis instance.
 
 An SSE connection is a long-lived HTTP response with event frames. Browser clients only need to receive tracking, so SSE fits the direction of traffic. HTTP still carries actions such as location pings or offer acceptance. Maps associate subscriptions with order and rider IDs and count open streams by actor. A false return from the writable stream stops that connection and releases its slot. A new connection asks for the current snapshot.
 

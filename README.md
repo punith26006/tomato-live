@@ -2,7 +2,7 @@
 
 Tomato Live is a delivery backend for the India AI Open Round 2 Backend challenge. It takes an order from creation through signed payment, restaurant preparation, a rider offer, pickup, and delivery. Customers can follow their orders over SSE and ask support about the current state.
 
-**Live deployment** · Pending. The local API serves Swagger at [localhost:3000/docs](http://localhost:3000/docs) and the schema at [localhost:3000/openapi.json](http://localhost:3000/openapi.json).
+**Live deployment** · [API](https://15.252.32.182) · [Swagger](https://15.252.32.182/docs) · [OpenAPI schema](https://15.252.32.182/openapi.json)
 
 ## Local setup
 
@@ -72,7 +72,7 @@ With the API and worker running and evaluation actors enabled, run `npm run simu
 
 Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, worker, migration job, PostgreSQL, Redis and Caddy. The day-to-day local Compose file remains dependency-only. Deployments require separate approval. Keep the eval hook isolated, set the exact competition webhook secret privately and run the public smoke before submission.
 
-The public URL and Swagger link are pending provisioning. The [Day 5 preflight](DAY_5.md) records account access, pricing and requirement status. The [live verification checklist](LIVE_VERIFICATION.md) records the public gates.
+The competition sandbox is live at [https://15.252.32.182](https://15.252.32.182). Open [Swagger](https://15.252.32.182/docs) or [readiness](https://15.252.32.182/health/ready). The official evaluator uses `POST /api/eval/actors` to create synthetic actors and receive JWTs. Follow the exact [API contracts](CONTRACTS.md) and use the competition's webhook fixture from the brief. The [Day 5 report](DAY_5.md) and [live verification record](LIVE_VERIFICATION.md) describe the release and its evidence.
 
 For a small host, use the shared CPU profile in the runbook and qualify it with two flags-off evaluator runs. The [timeout measurements](BENCHMARKS.md#day-5-transaction-timeout-investigation) show how fixed CPU quotas can fill the API's transaction pool.
 
@@ -80,17 +80,18 @@ For a small host, use the shared CPU profile in the runbook and qualify it with 
 
 ### Configure Gemini Free Tier
 
-1. In Google AI Studio, choose a project that shows **Free Tier** and has quota for `gemini-4-hydrogen`. Revoke any previously shared key. Create a replacement for this project, restricted to Gemini API if the console offers that setting. Keep billing disabled. [API keys](https://aistudio.google.com/api-keys) · [Project rate limits](https://aistudio.google.com/rate-limit) · [Key setup](https://aistudio.google.com/docs/api-key)
+1. In Google AI Studio, choose a project that shows **Free Tier** and has quota for `gemini-3.5-flash-lite`, the verified production model. Revoke any previously shared key. Create a replacement for this project, restricted to Gemini API if the console offers that setting. Keep billing disabled. [API keys](https://aistudio.google.com/api-keys) · [Project rate limits](https://aistudio.google.com/rate-limit) · [Key setup](https://aistudio.google.com/docs/api-key)
 2. In the repository root, run `git check-ignore .env` and confirm it prints `.env`. Open the existing `.env` in a local editor. Update the two settings below and save. Keep the actual value off chat, screenshots, terminal commands, and Git.
 
    ```dotenv
    AI_PROVIDER=gemini
+   AI_MODEL=gemini-3.5-flash-lite
    GEMINI_API_KEY=<replacement key>
    ```
 
 3. Restart the local API so it loads the new values. With the worker running against a disposable sandbox, run `TOMATO_SMOKE_NATIVE_AI=1 TOMATO_SMOKE_VERIFY_OPS=1 node --env-file=.env scripts/smoke.mjs`. In PowerShell, set both environment variables to `'1'` before running the Node command. The ops option requires private access to the sandbox database and uses the synthetic order created by that run. Both questions and ops classification must return `llm_tools`. Compare the provider's validated selection log and the resulting order facts. The fallback remains available when the key is absent or quota is exhausted.
 
-See [BENCHMARKS.md](BENCHMARKS.md) for workload evidence and [Day 3 verification](DAY_3.md) for the bonus tests and walkthrough. Turn either dispatch flag off and restart the workers to return that decision to its default behavior. Live verification remains pending. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
+See [public workload benchmarks](BENCHMARKS.md) and [Day 3 verification](DAY_3.md) for dispatch bonus tests. Apply feature flag changes to both worker replicas and the API. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
 
 The [Day 4 audit](DAY_4.md) traces each evaluator requirement. See the [interview guide](INTERVIEW_GUIDE.md) to follow a delivery through the actual code and the [submission draft](SUBMISSION.md) for the final verification checklist.
 

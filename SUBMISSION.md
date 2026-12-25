@@ -1,24 +1,29 @@
 # Competition submission draft
 
 - **GitHub** · [punith26006/tomato-live](https://github.com/punith26006/tomato-live)
-- **Live URL** · Pending account eligibility, provisioning approval, and independent HTTPS verification. [Live status](LIVE_VERIFICATION.md)
+- **Live URL** · [https://15.252.32.182](https://15.252.32.182)
+- **Swagger** · [https://15.252.32.182/docs](https://15.252.32.182/docs)
 - **Deadline** · December 27, 2026 at 11:59 PM IST. Keep the submitted endpoint online through January 31, 2027.
 
 ## Three-line description
 
 ```text
-Tomato Live dispatches paid orders asynchronously with PostgreSQL row locks, Redis GEO and BullMQ. A local two-worker test delivered all 300 orders with no duplicate assignments or capacity violations.
-Customers track riders over SSE with ETA. Signed, idempotent webhooks record payment. Support answers from order records.
-The backend includes route-aware batching, surge prioritization and rate limiting. Next I would measure these on the live host under uneven demand.
+Tomato Live dispatches paid orders through BullMQ with PostgreSQL row locks and Redis GEO. Two live runs delivered 300 orders each with zero duplicate assignments or capacity violations.
+Customers track riders through SSE with an updating ETA. Signed webhooks record payment once, and Gemini selects tools that read the real order data for support.
+Next I would measure dispatch on uneven city demand and collect road-based ETA data.
 ```
 
 ## Before submitting
 
 - [ ] Check the repository creation time against the organizer's brief unlock. GitHub reported public visibility, branch `main`, and creation on December 21 at 10:15:47 PM IST. Keep genuine commits across all five days.
-- [ ] Confirm the latest reviewed code and CI checks. Scan staged files and history for credentials. Keep secrets in ignored environment files.
-- [ ] Confirm README, architecture, environment example, safe demo instructions, feature status and AI usage log are available.
-- [ ] Verify the actual HTTPS URL in an incognito window and from an independent network. Verify certificate renewal and hosting through January 31.
-- [ ] Verify the exact routes, actor hook, offer envelope, payment fixture and headers, order fields, SSE contract, and approved AI tool names.
-- [ ] Complete two official live simulator runs with dispatch flags off. Inspect database invariants and timeout logs for each. Verify hosted tool calls. Exercise batching and surge separately and together before claiming live bonus results.
+- [x] Production code passed native AMD64 and ARM64 CI. The public live smoke verified actor creation, JWT scope, lifecycle, signed payment, tracking, ETA and four grounded Gemini calls.
+- [x] Check the two live flags-off workload results and database invariants. [Performance evidence](BENCHMARKS.md#december-25-public-https-baseline)
+- [x] Document the environment, evaluator instructions, feature status and AI usage. [README](README.md) · [Architecture](ARCHITECTURE.md) · [AI usage](AI_USAGE.md)
+- [x] The live API and Swagger opened in Chrome Incognito. [Live evidence](LIVE_VERIFICATION.md)
+- [ ] Confirm the first unattended renewal when it runs. [Daily checklist through January 31](DEPLOYMENT.md#daily-checklist-through-january-31)
 - [ ] Review the [walkthrough](INTERVIEW_GUIDE.md), explain the shipped code in your own words, and complete the solo-work attestation yourself.
 - [ ] Recheck both links and the three-line description. The official form locks links after submission. Submit before the deadline.
+
+## Evaluator access
+
+Use the live base URL for all calls. POST the official actor envelope to `/api/eval/actors` and use the returned bearer tokens for synthetic customer, restaurant and rider calls. Use the official webhook fixture from the brief. [Request and response contract](CONTRACTS.md) · [Live acceptance matrix](DAY_5.md#scoring-and-evidence-matrix)

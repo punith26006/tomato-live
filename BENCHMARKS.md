@@ -1,8 +1,56 @@
-# Local benchmarks
+# Workload benchmarks
+
+## December 25 public HTTPS baseline
+
+A Windows client outside the Mumbai EC2 instance ran the evaluator shape with 100 moving riders, 300 orders scheduled over 120 seconds, two dispatch workers, and batching and surge disabled. Each client used fresh actors and order IDs. Durable checks used PostgreSQL over an SSH tunnel. The total time includes setup and the delivery tail.
+
+| Live measurement | Run 1 | Run 2 |
+| --- | ---: | ---: |
+| Created / delivered | 300 / 300 | 300 / 300 |
+| Elapsed / delivered per second | 131.2 s / 2.29 | 131.5 s / 2.28 |
+| Create p50 / p95 / p99 | 73.3 / 110.4 / 250.2 ms | 75.8 / 121.3 / 1,190.4 ms |
+| GPS p50 / p95 / p99 | 70.5 / 114.1 / 200.6 ms | 70.8 / 101.8 / 226.3 ms |
+| Accept p50 / p95 / p99 | 81.4 / 131.1 / 199.1 ms | 81.7 / 127.9 / 184.6 ms |
+| READY to first recorded offer p50 / p95 / p99 | 31 / 66 / 101 ms | 31 / 58 / 104 ms |
+| READY to assignment p50 / p95 / p99 | 427 / 715 / 821 ms | 428 / 792 / 30,578 ms |
+| GPS request to matching SSE frame p50 / p95 / p99 | 68.9 / 132.5 / 132.5 ms (9) | 77.4 / 116.1 / 116.1 ms (9) |
+| Host CPU mean / peak across sampled intervals | 48.9% / 56.1% | 48.6% / 55.9% |
+| Peak sampled container memory / minimum host available | 383.2 / 874.7 MiB | 390.7 / 840.0 MiB |
+| Peak sampled host swap | 37.3 MiB | 37.5 MiB |
+| Peak sampled PostgreSQL sessions / active | 18 / 0 | 18 / 1 |
+| Peak sampled Redis allocator usage | 3.78 MiB | 4.73 MiB |
+| Completed dispatch jobs by the two replica IDs | 307 / 266 | 319 / 265 |
+| Due unprocessed outbox / waiting or active or failed jobs at finish | 0 / 0 | 0 / 0 |
+| 5xx or timeouts in simulator/API/worker checks; restarts; OOM | 0 / 0 / 0 | 0 / 0 / 0 |
+
+Both runs found zero duplicate assignments, capacity violations, duplicate applied payments, invalid lifecycle histories, orphaned reservations or lost orders. Peak rider load was two. At the final sample, BullMQ retained 31 and 32 scheduled jobs respectively, largely offer-expiration callbacks whose deadlines were still in the future. Instantaneous PostgreSQL active samples can miss short queries.
+
+Run 2's simulator started before all Run 1 GPS presence timestamps expired. PostgreSQL confirmed that 12 of the 312 offers went to riders seen in Run 1, and all 12 expired. The remaining offers delivered the orders. This explains the 30-second assignment tail and makes a full rider-window washout necessary for latency comparisons. CPU percentages here cover both vCPUs together. CloudWatch CPU credits are tracked separately from AWS monetary credits.
+
+A third flags-off workload started after the prior GPS cohort fully expired. It delivered **300/300 in 132.1 s** at **2.27 deliveries/s**, with the same zero-invariant result, zero due outbox at finish, zero recorded transaction timeouts, and zero unexpected restarts or OOM. Create p50/p95/p99 were **75.1 / 133.5 / 443.4 ms**. GPS and accept p95 were **111.9 and 127.3 ms**. READY-to-assignment p50/p95/p99 were **460 / 716 / 798 ms**. Matching GPS-to-SSE p95 was **87.1 ms** across nine matched samples. The sampled host CPU mean/peak was 49.3%/59.0%, peak container memory 385.3 MiB, minimum host available memory 843.1 MiB, peak swap 50.3 MiB, PostgreSQL peaked at 19 sessions and Redis at 5.59 MiB. The two workers completed 315 and 256 queue jobs in the observation window. Runs 1 and 3 qualify as isolated latency baselines.
+
+### Live dispatch bonus comparison
+
+Each external run used the same 100 riders, 300 orders in 120 seconds, and two workers. Both workers and the API loaded the same flags for each case. All three cases delivered all 300 orders with zero duplicate assignments, capacity violations, duplicate payments, invalid lifecycle histories, orphaned reservations, lost orders, due outbox rows at finish, unexpected HTTP errors, container restarts or OOM kills.
+
+| Live measurement | Batching only | Surge only | Both |
+| --- | ---: | ---: | ---: |
+| Elapsed / delivered per second | 130.3 s / 2.30 | 132.0 s / 2.27 | 130.5 s / 2.30 |
+| Create p50 / p95 / p99 | 73.6 / 121.3 / 236.8 ms | 75.8 / 177.4 / 265.9 ms | 76.0 / 132.1 / 228.9 ms |
+| GPS / accept p95 | 112.2 / 140.8 ms | 204.4 / 156.0 ms | 103.8 / 132.8 ms |
+| READY to assignment p50 / p95 / p99 | 461 / 718 / 784 ms | 443 / 710 / 822 ms | 450 / 699 / 834 ms |
+| Matching GPS-to-SSE p95 | 130.2 ms (10) | 111.1 ms (9) | 84.2 ms (9) |
+| Host CPU sampled mean / peak | 50.7% / 60.2% | 48.7% / 57.7% | 49.7% / 61.0% |
+| Peak container memory / host swap | 384.5 / 37.5 MiB | 394.7 / 37.5 MiB | 420.5 / 37.5 MiB |
+| Peak sampled PostgreSQL sessions / Redis allocator | 18 / 5.67 MiB | 18 / 6.27 MiB | 17 / 6.18 MiB |
+| Accepted batch offers / overlapping pairs | 160 / 148 | 0 / 0 | 159 / 148 |
+| Estimated distance saved | 72.152 km | 0 km | 71.898 km |
+
+Distances use the simulator's synthetic geometry and Haversine estimates. A separate public case paired two routes on one capacity-two rider with 1.747 km estimated saving and no detour. A pickup beyond the planner's compatibility threshold went to the farther idle rider without a batch plan. The comparison uses one sample per treatment and a geographically concentrated rider set. [Live acceptance evidence](LIVE_VERIFICATION.md)
 
 ## Day 5 verification rehearsal
 
-The 8-rider, 12-order run exercised the added timeline and reservation checks against real PostgreSQL and Redis. It delivered 12/12 in 12.9 seconds. PostgreSQL recorded zero double assignments, capacity violations, duplicate applied payments, invalid lifecycle histories, orphaned reservations and due outbox rows. Peak rider workload was two. The independent one-order HTTP smoke recorded 16 ms GPS-to-SSE and verified reconnect. The public 100-rider workload is pending approved hosting. [Live verification](LIVE_VERIFICATION.md)
+The 8-rider, 12-order run exercised the added timeline and reservation checks against real PostgreSQL and Redis. It delivered 12/12 in 12.9 seconds. PostgreSQL recorded zero double assignments, capacity violations, duplicate applied payments, invalid lifecycle histories, orphaned reservations and due outbox rows. Peak rider workload was two. The independent one-order HTTP smoke recorded 16 ms GPS-to-SSE and verified reconnect. [Live verification](LIVE_VERIFICATION.md)
 
 ### Day 5 transaction timeout investigation
 

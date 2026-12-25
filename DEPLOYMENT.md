@@ -1,18 +1,24 @@
 # Deployment runbook
 
-## Decision and approval gate
+## Current deployment
 
-**December 25 preflight.** The signed-in Free Tier and Console Home views showed **$100 remaining** and a **June 25, 2027** Free Plan end date. Both the Mumbai EC2 service link and launch preview redirected to **Complete your account setup**. Exact launch and networking eligibility are blocked. Check for an account activation notice before retrying. [AWS account activation](https://docs.aws.amazon.com/accounts/latest/reference/getting-started.html)
+The owner provisioned the primary Mumbai configuration below and retained Elastic IPv4 `15.252.32.182`. AWS shows the instance in Standard CPU credit mode, one encrypted 40 GiB EBS root volume and public HTTP/HTTPS with SSH restricted to the operator. Ubuntu 24.04 ARM64 runs PostgreSQL, Redis, Caddy, one API and two workers. The deployment checkout is `ac2d703` in `~/tomato-live` and the unchanged application image was built from `8c78cd9`. Use the existing owner-only `.env.production`. [Public readiness](https://15.252.32.182/health/ready) · [Live audit](LIVE_VERIFICATION.md)
 
-**Candidate for approval** · One Ubuntu 24.04 ARM64 `t4g.small` in Mumbai (`ap-south-1`), **Standard** CPU credits, one encrypted **40 GiB gp3** root disk at baseline 3,000 IOPS / 125 MiB/s, and one public Elastic IPv4. Run API, one worker, PostgreSQL, Redis and Caddy on the same host. Verify the exact resources are selectable on the Free Plan before provisioning. **No EC2 has been provisioned. Exact user approval is required before launch.**
+The Billing console confirmed Free Plan and showed `$100.00` estimated remaining on December 25. The active promotional credit expiry is December 25, 2027. The earlier plan end date, June 25, 2027, comes first. Each is after the required January 31 window. Estimates update approximately daily.
 
-**This is a 2 GiB trial.** Native ARM64 production images passed CI. The public workload must still prove capacity and CPU-credit behavior. Standard mode limits CPU when credits run down and avoids Unlimited surplus-credit charges. If 2 GiB is insufficient, sustained CPU throttling harms dispatch, or the console requires Paid, check a 4 GiB Linux candidate under Azure for Students. Microsoft lists a student credit offer without a credit card. Student verification, regional VM access, the public IP rate, and actual credit coverage still need to be confirmed before approval. [Azure for Students](https://azure.microsoft.com/en-us/free/students/)
+## Historical decision and approval gate
+
+**December 25 preflight.** The signed-in Free Tier and Console Home views showed **$100 remaining** and a **June 25, 2027** Free Plan end date. Both the Mumbai EC2 service link and launch preview redirected to **Complete your account setup** during the morning preflight. The owner resolved account access and provisioned the configuration above. [AWS account activation](https://docs.aws.amazon.com/accounts/latest/reference/getting-started.html)
+
+**Approved topology** · One Ubuntu 24.04 ARM64 `t4g.small` in Mumbai (`ap-south-1`), **Standard** CPU credits, one encrypted **40 GiB gp3** root disk at baseline 3,000 IOPS / 125 MiB/s, and one public Elastic IPv4. Any new infrastructure requires separate user approval and a current cost check.
+
+**This is a 2 GiB deployment.** Native ARM64 production images passed CI and the public workload completed with two workers. Standard mode limits CPU when credits run down and avoids Unlimited surplus-credit charges. Use the measured baseline and check CloudWatch before an extended load test. [Live workload](BENCHMARKS.md#december-25-public-https-baseline)
 
 ### Mumbai forecast for December 25 through January 31
 
 December 25 catalog checks reproduced all four AWS rates below. Recurring compute, storage and IPv4 cost about **$0.51 per day**. The full-window **$34.40** forecast leaves **$65.60** of the $100 displayed. ₹0 out-of-pocket depends on the account allowing and covering the exact resources under the Free Plan.
 
-The conservative window is Dec 25 00:00 through Feb 1 00:00 IST, **38 days / 912 hours**. December 24 catalog checks confirmed `t4g.small` Linux at $0.01120/h, gp3 at $0.0912/GiB-month, standard snapshots at $0.05/GiB-month and one IPv4 at $0.005/h. One VM costs **$10.21** in compute, **$4.62** for 40 GiB, and **$4.56** for the address. Add a **$3** backup allowance and **$12** contingency. Use rotated local logs and basic monitoring. Expected egress stays within the aggregated 100 GB/month allowance, with **$0** incremental transfer forecast. Total rounds to **$34.40** in credits and leaves **$65.60** of the reported $100. The formula uses unrounded meter amounts. Keep the Free Plan and confirm actual account eligibility tomorrow. [EC2 Free Tier types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) · [VPC pricing](https://aws.amazon.com/vpc/pricing/) · [Transfer allowance](https://aws.amazon.com/ec2/pricing/on-demand/)
+The conservative window is Dec 25 00:00 through Feb 1 00:00 IST, **38 days / 912 hours**. December 24 catalog checks confirmed `t4g.small` Linux at $0.01120/h, gp3 at $0.0912/GiB-month, standard snapshots at $0.05/GiB-month and one IPv4 at $0.005/h. One VM costs **$10.21** in compute, **$4.62** for 40 GiB, and **$4.56** for the address. Add a **$3** backup allowance and **$12** contingency. Use rotated local logs and basic monitoring. Expected egress stays within the aggregated 100 GB/month allowance, with **$0** incremental transfer forecast. Total rounds to **$34.40** in credits and leaves **$65.60** of the reported $100. The formula uses unrounded meter amounts. Check posted usage daily while keeping the account on Free Plan. [EC2 Free Tier types](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) · [VPC pricing](https://aws.amazon.com/vpc/pricing/) · [Transfer allowance](https://aws.amazon.com/ec2/pricing/on-demand/)
 
 ### Historical comparison from December 22
 
@@ -120,6 +126,21 @@ compose exec -T proxy caddy reload --config /etc/caddy/Caddyfile --force
 
 Start the release with one worker and both bonus flags off. After the baseline smoke, use `compose up -d --no-build --scale worker=2 worker` for the approved two-worker check. Use the same feature settings on every worker. Qualify the host with two separate 300-order runs, zero unresolved timeouts, zero duplicate assignments, capacity violations or duplicate applied payments, and a draining outbox. Observe host memory, CPU credits, swap and worker health. Exercise batching alone, surge alone and both flags together after the baseline passes. Keep flags off if a configuration threatens mandatory behavior. The bonus migration is additive and must run before the release starts.
 
+The final December 25 deployment uses `EVAL_ENABLED=true`, `BATCH_ENABLED=true` and `SURGE_ENABLED=true`. If evaluator latency or correctness regresses, set the two dispatch flags to `false` in the existing mode-600 production environment file and recreate the API and both workers with the released tag.
+
+```sh
+cd ~/tomato-live
+export TOMATO_ENV_FILE=.env.production TOMATO_IMAGE_TAG=ac2d703 TOMATO_URL=https://15.252.32.182
+docker compose --env-file "$TOMATO_ENV_FILE" -f docker-compose.prod.yml up -d --no-deps --no-build --force-recreate --scale worker=2 api worker
+bash scripts/release.sh health
+```
+
+The Caddy-only rollback uses the retained prior proxy tag under the same Compose project and volumes. It can be run without changing the application services.
+
+```sh
+TOMATO_IMAGE_TAG=8c78cd9 docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-deps --no-build proxy
+```
+
 ### 2 GiB trial settings
 
 These are the resource settings used for the shared two-core lab profile. On EC2 the two vCPUs are shared by the whole host. Fixed fractions throttled the API and filled its eight-connection transaction pool during a burst. The deployment profile gives each container access to shared host CPU time while retaining memory limits. [Timeout measurements](BENCHMARKS.md#day-5-transaction-timeout-investigation)
@@ -174,7 +195,7 @@ pg_restore --list tomato-backup.dump
 
 For application rollback after a compatible additive migration, select the previous built tag and reviewed configuration, then recreate only API and worker. Leave PostgreSQL and Redis volumes intact. Do not run a destructive down-migration against live data. If the old app is incompatible, roll forward or restore into an isolated volume and plan a deliberate cutover. Verify docs, readiness, paid flow and SSE after rollback.
 
-## December 25 deployment checklist
+## Launch verification record
 
 1. Verify Free Plan, credit balance and expiry in Billing. Confirm Mumbai AMI, instance, gp3 and Elastic IP are available without a plan change.
 2. Obtain explicit approval of the exact configuration and cost. Launch the approved host and restrict SSH to the operator's IP. Keep only HTTP and HTTPS public.
@@ -184,4 +205,14 @@ For application rollback after a compatible additive migration, select the previ
 6. Verify the three optional bonus paths individually. Run the official 100-rider workload and check PostgreSQL invariants. Observe CPU credits, RAM, swap, storage, due outbox, queue and health. Keep bonus settings off if lab or live results show a meaningful regression.
 7. Record restart recovery and the independent client's public result. Confirm the credit forecast and certificate renewal through January 31. Record the actual live URL and update the [submission checklist](SUBMISSION.md).
 
-Use the [live verification checklist](LIVE_VERIFICATION.md) to record results. On the VM, `docker stats --no-stream`, `free -h`, `swapon --show`, `df -h` and `timedatectl status` provide host context. Check PostgreSQL sessions with `pg_stat_activity` and Redis usage with authenticated `INFO memory` from the private container network.
+Use the [live verification record](LIVE_VERIFICATION.md) for results. Wait at least one full 60-second GPS presence window plus margin between synthetic workloads in the same pickup area. A prior cohort may still receive offers until its locations expire.
+
+## Daily checklist through January 31
+
+1. Open public readiness and Swagger. Confirm both worker replicas report healthy and check for old due outbox rows or repeated database timeouts.
+2. Check the actual public TLS certificate expiry and Certbot timer. Verify the first unattended renewal from the public client and confirm the proxy serves the new certificate.
+3. Check Billing for the Free Plan, posted and estimated credit consumption, and the January 31 forecast. Check `CPUCreditBalance` and instance CPU utilization before long workloads.
+4. Check memory, swap, disk and container restarts with `docker stats --no-stream`, `free -h`, `swapon --show` and `df -h`. Keep protected PostgreSQL backups and verify restore into a separate database.
+5. Keep the evaluation hook in the competition sandbox. Watch 429s and AI quota failures during evaluation. Preserve the public IP and avoid changing runtime flags or the listener while the evaluator is active.
+
+Use `pg_stat_activity` and authenticated Redis `INFO memory` on the private network if a throughput issue develops. [AWS CPU credit monitoring](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-monitoring-cpu-credits.html)
