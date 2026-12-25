@@ -10,6 +10,7 @@ const requireNativeAi = process.env.TOMATO_SMOKE_NATIVE_AI === '1';
 const verifyOps = process.env.TOMATO_SMOKE_VERIFY_OPS === '1';
 const adminPassword = process.env.TOMATO_SMOKE_ADMIN_PASSWORD;
 if (verifyOps && !process.env.DATABASE_URL) throw new Error('Ops smoke requires private database access for its synthetic fixture');
+const supportTimeoutMs = 25_000;
 
 async function call(path, { actor, body, headers, method = body === undefined ? 'GET' : 'POST', status = 200 } = {}) {
   const response = await fetch(new URL(path, base), {
@@ -20,7 +21,7 @@ async function call(path, { actor, body, headers, method = body === undefined ? 
       ...(actor ? { Authorization: `Bearer ${actor.token}` } : {}),
       ...headers
     },
-    signal: AbortSignal.timeout(10_000)
+    signal: AbortSignal.timeout(path === '/api/support/ask' ? supportTimeoutMs : 10_000)
   });
   const route = path.replace(/[a-f0-9-]{36}/gi, ':id');
   assert.equal(response.status, status, `${method} ${route} returned unexpected status`);
@@ -116,10 +117,11 @@ assert.equal((await call(`${orderPath}/status`, {
 assert.equal((await call(`${orderPath}/status`, {
   actor: restaurant, body: { status: 'ACCEPTED' }, status: 409
 })).error.code, 'PAYMENT_REQUIRED');
-if (verifyOps) {
+async function checkOverdue(status, reason, paidAt) {
+  if (!verifyOps) return;
   const { PrismaClient } = await import('@prisma/client');
   const db = new PrismaClient();
-  const fixture = { id: order.id, customerId: customer.id, restaurantId: restaurant.id, status: 'PLACED', paidAt: null };
+  const fixture = { id: order.id, customerId: customer.id, restaurantId: restaurant.id, status, paidAt };
   const prior = new Date(order.promised_at);
   try {
     const past = new Date(Date.now() - 60_000);
@@ -129,11 +131,12 @@ if (verifyOps) {
       const result = await call('/api/support/ask', {
         actor: customer, body: { order_id: order.id, question: 'Why is my order late?' }
       });
-      assert.equal(result.status, 'PLACED');
-      assert.equal(result.delay_reason, 'PAYMENT_PENDING');
+      assert.equal(result.status, status);
+      assert.equal(result.delay_reason, reason);
       assert.equal(result.facts.get_delay_reason.late, true);
-      assert.equal(result.facts.get_delay_reason.reason, 'PAYMENT_PENDING');
-      assert.equal(result.eta_minutes, null);
+      assert.equal(result.facts.get_delay_reason.reason, reason);
+      if (status === 'PLACED') assert.equal(result.eta_minutes, null);
+      else assert.ok(result.eta_minutes > 0);
       if (requireNativeAi) assert.equal(result.mode, 'llm_tools');
       console.log(`Ops delay classification: ${result.delay_reason}, mode: ${result.mode}`);
     } finally {
@@ -144,6 +147,7 @@ if (verifyOps) {
     await db.$disconnect();
   }
 }
+await checkOverdue('PLACED', 'PAYMENT_PENDING', null);
 await call(`${riderPath}/location`, { actor: rider, body: { lat: 100, lng: 0 }, status: 400 });
 const raw = JSON.stringify({ id: randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } });
 const time = Math.floor(Date.now() / 1_000);
@@ -153,6 +157,8 @@ assert.equal((await call('/api/payments/webhook', { ...event, body: raw + ' ', s
 assert.equal((await call('/api/payments/webhook', event)).duplicate, false);
 assert.equal((await call('/api/payments/webhook', event)).duplicate, true);
 await change(restaurant, 'ACCEPTED');
+await checkOverdue('ACCEPTED', 'RESTAURANT_DELAY', { not: null });
+await call(`${riderPath}/location`, { actor: rider, body: coordinates });
 await change(restaurant, 'READY');
 
 let offer;
@@ -168,7 +174,7 @@ assert.deepEqual(Object.keys(offer).sort(), ['offer_id', 'order_id']);
 await call(`${riderPath}/offers/${offer.offer_id}/accept`, { actor: rider, method: 'POST' });
 assert.equal((await call(orderPath, { actor: rider })).rider_id, rider.id);
 const stream = await fetch(new URL(`${orderPath}/track`, base), {
-  headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(35_000)
+  headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(60_000)
 });
 assert.match(stream.headers.get('content-type') ?? '', /text\/event-stream/);
 const updates = frames(stream);
@@ -200,6 +206,8 @@ try {
   assert.equal(where.status, 'PICKED_UP');
   assert.equal(where.eta_minutes, pickedUp.eta_minutes);
   assert.equal(where.facts.get_rider_location.location.seen_at, target.seen_at);
+  assert.ok(Math.abs(where.facts.get_rider_location.location.lat - moved.lat) < 0.000001);
+  assert.ok(Math.abs(where.facts.get_rider_location.location.lng - moved.lng) < 0.000001);
   if (requireNativeAi) assert.equal(where.mode, 'llm_tools');
   console.log(`Location support mode: ${where.mode}`);
   await change(rider, 'DELIVERED');

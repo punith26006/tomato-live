@@ -121,7 +121,7 @@ class AccessController {
   @ApiTags('Evaluation')
   @ApiCreatedResponse({ type: ActorsResponse })
   evaluate(@Body() input: ActorsInput) {
-    return this.actors.create(input);
+    return this.actors.createForEvaluation(input);
   }
 
   @Post('admin/actors')

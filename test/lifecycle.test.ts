@@ -454,6 +454,31 @@ integration('Tomato Live with real PostgreSQL and Redis', () => {
     expect(malformed.body.error).toMatchObject({ code: 'INVALID_INPUT', request_id: malformed.headers['x-request-id'] });
   });
 
+  it('reserves the shared evaluator actor budget before writing any rows', async () => {
+    const key = 'tomato:eval:actor-budget';
+    const previous = process.env.EVAL_ACTORS_PER_DAY;
+    const prior = await cache.get(key);
+    const priorTtl = await cache.pttl(key);
+    process.env.EVAL_ACTORS_PER_DAY = '3000';
+    try {
+      await cache.set(key, '2999', 'EX', 60);
+      const count = await db.actor.count();
+      const fixture = { customers: 1, restaurants: 0, riders: 0, near: { lat: 43, lng: 78.4867 }, rider_capacity: 1 };
+      const results = await Promise.all([
+        api.post('/api/eval/actors').send(fixture),
+        api.post('/api/eval/actors').send(fixture)
+      ]);
+      expect(results.map((response) => response.status).sort()).toEqual([201, 429]);
+      expect(Number(results.find((response) => response.status === 429)?.headers['retry-after'])).toBeGreaterThan(0);
+      expect(await db.actor.count()).toBe(count + 1);
+    } finally {
+      if (previous === undefined) delete process.env.EVAL_ACTORS_PER_DAY;
+      else process.env.EVAL_ACTORS_PER_DAY = previous;
+      if (prior !== null && priorTtl > 0) await cache.set(key, prior, 'PX', priorTtl);
+      else await cache.del(key);
+    }
+  });
+
   it('releases a tracking slot when the HTTP response reports backpressure', async () => {
     const { customers: [customer], restaurants: [restaurant] } = await actors(42);
     const { body } = await create(customer, restaurant, randomUUID()).expect(201);

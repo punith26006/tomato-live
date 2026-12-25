@@ -108,7 +108,7 @@ services:
     mem_limit: ${WORKER_MEMORY_LIMIT:-384m}
     cpus: ${WORKER_CPUS:-1}
     healthcheck:
-      test: ["CMD", "node", "-e", "const Redis=require('ioredis');const r=new Redis(process.env.REDIS_URL,{connectTimeout:1500,maxRetriesPerRequest:0});r.pttl('tomato:worker:heartbeat').then(ttl=>process.exit(ttl>0?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "const Redis=require('ioredis');const r=new Redis(process.env.REDIS_URL,{connectTimeout:1500,maxRetriesPerRequest:0});r.pttl('tomato:worker:heartbeat:'+require('node:os').hostname()).then(ttl=>process.exit(ttl>0?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
       timeout: 4s
       retries: 12

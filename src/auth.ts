@@ -27,6 +27,18 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], 60) end
 return {count, redis.call('TTL', KEYS[1])}
 `;
 
+const evaluatorBudget = `
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+local amount = tonumber(ARGV[1])
+if current + amount > tonumber(ARGV[2]) then
+  return {0, redis.call('TTL', KEYS[1])}
+end
+if redis.call('INCRBY', KEYS[1], amount) == amount then
+  redis.call('EXPIRE', KEYS[1], 86400)
+end
+return {1, 0}
+`;
+
 function routeLimit(name: string, fallback: number) {
   const variable = `RATE_${name.toUpperCase().replaceAll('-', '_')}_PER_MINUTE`;
   const value = Number(process.env[variable] ?? fallback);
@@ -80,7 +92,25 @@ export class AccessGuard implements CanActivate {
 
 @Injectable()
 export class ActorsService {
-  constructor(private readonly db: Database, private readonly jwt: JwtService) {}
+  constructor(private readonly db: Database, private readonly jwt: JwtService, private readonly cache: Cache) {}
+
+  async createForEvaluation(input: ActorsInput) {
+    const amount = input.riders + input.restaurants + input.customers;
+    if (amount === 0) return this.create(input);
+    const limit = Number(process.env.EVAL_ACTORS_PER_DAY ?? 30_000);
+    if (!Number.isInteger(limit) || limit < 3_000 || limit > 1_000_000) {
+      throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'Evaluation actor budget is misconfigured');
+    }
+    let allowed: number;
+    let ttl: number;
+    try {
+      [allowed, ttl] = await this.cache.eval(evaluatorBudget, 1, 'tomato:eval:actor-budget', amount, limit) as [number, number];
+    } catch {
+      throw new ApiError(503, 'RATE_LIMIT_UNAVAILABLE', 'Retry in one second', 1);
+    }
+    if (!allowed) throw new ApiError(429, 'RATE_LIMITED', 'Evaluation actor budget exhausted', Math.max(1, ttl));
+    return this.create(input);
+  }
 
   async create(input: ActorsInput) {
     const riders = Array.from({ length: input.riders }, () => ({ id: randomUUID(), role: Role.rider, capacity: input.rider_capacity }));

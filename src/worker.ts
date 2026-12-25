@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { Queue, Worker } from 'bullmq';
 import Redis from 'ioredis';
+import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Cache, Database, dispatchOptions, log, orderTopic, settings } from './common';
 import { DispatchService } from './dispatch';
@@ -25,6 +26,7 @@ export async function startWorker() {
   const cache = new Cache();
   const config = settings();
   const bonuses = dispatchOptions();
+  const workerName = hostname();
   const connection = new Redis(config.redisUrl, { maxRetriesPerRequest: null });
   connection.on('error', (error) => log.warn({ error: error.name }, 'Worker Redis connection error'));
   const queue = new Queue<{ eventId: string }>(dispatchQueue, { connection: cache });
@@ -37,7 +39,7 @@ export async function startWorker() {
       count(cache, 'dispatch_attempts');
       count(cache, 'expired_offers', await dispatch.process(event));
     }
-  }, { connection, concurrency: config.workerConcurrency });
+  }, { connection, concurrency: config.workerConcurrency, name: workerName });
   worker.on('error', (error) => log.error({ error: error.name }, 'BullMQ worker error'));
   worker.on('failed', (_job, error) => {
     count(cache, 'dispatch_failures');
@@ -102,7 +104,10 @@ export async function startWorker() {
         }));
         if (Date.now() - lastHeartbeat >= 3_000 && worker.isRunning() && connection.status === 'ready') {
           const now = Date.now();
-          await cache.set(heartbeatKey, String(now), 'PX', workerStaleMs);
+          await cache.multi()
+            .set(heartbeatKey, String(now), 'PX', workerStaleMs)
+            .set(`${heartbeatKey}:${workerName}`, String(now), 'PX', workerStaleMs)
+            .exec();
           lastHeartbeat = now;
           count(cache, 'relay_polls', polls);
           polls = 0;
