@@ -72,6 +72,8 @@ With the API and worker running and evaluation actors enabled, run `npm run simu
 
 Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, worker, migration job, PostgreSQL, Redis and Caddy. The day-to-day local Compose file remains dependency-only. Deployments require separate approval. Keep the eval hook isolated, set the exact competition webhook secret privately and run the public smoke before submission.
 
+The public URL and Swagger link are pending provisioning. The [Day 5 preflight](DAY_5.md) records account access, pricing and requirement status. The [live verification checklist](LIVE_VERIFICATION.md) records the public gates.
+
 `/health/live` checks the process. `/health/dependencies` checks PostgreSQL, Redis and the outbox trigger migration. `/health/worker` checks the recent worker pulse, and `/health/ready` requires both. `/metrics` is admin-only and blocked by the supplied public proxy.
 
 ### Configure Gemini Free Tier
@@ -84,7 +86,7 @@ Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, wo
    GEMINI_API_KEY=<replacement key>
    ```
 
-3. Restart the local API so it loads the new values. With the worker running against a disposable sandbox, run `TOMATO_SMOKE_NATIVE_AI=1 node --env-file=.env scripts/smoke.mjs`. On PowerShell, set `$env:TOMATO_SMOKE_NATIVE_AI='1'` before running the Node command. Both questions must return `llm_tools`. To verify ops classification, also ask the delay question against a genuinely overdue test record with a known payment or restaurant state. The fallback remains available when the key is absent or quota is exhausted.
+3. Restart the local API so it loads the new values. With the worker running against a disposable sandbox, run `TOMATO_SMOKE_NATIVE_AI=1 TOMATO_SMOKE_VERIFY_OPS=1 node --env-file=.env scripts/smoke.mjs`. In PowerShell, set both environment variables to `'1'` before running the Node command. The ops option requires private access to the sandbox database and uses the synthetic order created by that run. Both questions and ops classification must return `llm_tools`. Compare the provider's validated selection log and the resulting order facts. The fallback remains available when the key is absent or quota is exhausted.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for workload evidence and [Day 3 verification](DAY_3.md) for the bonus tests and walkthrough. Turn either dispatch flag off and restart the workers to return that decision to its default behavior. Live verification remains pending. Order totals are supplied by the caller because a restaurant catalog is outside the mock contract. Refunds are outside the mock payment flow.
 

@@ -208,12 +208,27 @@ if (process.env.TOMATO_VERIFY_DB === '1') {
     let violation = 0;
     let duplicatePayments = 0;
     let doubleAssignmentsInDb = 0;
+    let invalidTransitions = 0;
+    let orphanedReservations = 0;
+    const expectedStatuses = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED'];
     for (const order of orders) {
       const accepted = order.offers.filter((offer) => offer.status === 'ACCEPTED');
       const assigned = order.timeline.filter((event) => event.event === 'RIDER_ASSIGNED');
       if (assigned.length !== 1 || accepted.length !== 1 || assigned[0]?.actorId !== order.riderId
         || accepted[0]?.riderId !== order.riderId) doubleAssignmentsInDb++;
       if (order.payments.filter((event) => event.applied).length !== 1) duplicatePayments++;
+      if (order.status === 'DELIVERED') {
+        const statuses = order.timeline
+          .filter((event) => event.event === 'STATUS_CHANGED')
+          .sort((a, b) => a.id < b.id ? -1 : 1)
+          .map((event) => event.status);
+        if (statuses.length !== expectedStatuses.length || statuses.some((value, index) => value !== expectedStatuses[index])) {
+          invalidTransitions++;
+        }
+      }
+      if (order.status !== 'READY' || order.riderId) {
+        orphanedReservations += order.offers.filter((offer) => offer.status === 'PENDING').length;
+      }
       if (order.readyAt && order.offers[0]) record('readyToOfferCreatedMs', order.offers[0].createdAt - order.readyAt);
       if (order.assignedAt && accepted[0]) record('offerCreatedToAcceptedMs', order.assignedAt - accepted[0].createdAt);
       if (order.readyAt && order.assignedAt) {
@@ -255,7 +270,8 @@ if (process.env.TOMATO_VERIFY_DB === '1') {
       WHERE ord."restaurantId"=${restaurant.id}::uuid AND o."processedAt" IS NULL AND o."dueAt" <= clock_timestamp()
     `;
     database = { orders: orders.length, delivered: orders.filter(({ status }) => status === 'DELIVERED').length,
-      doubleAssignments: doubleAssignmentsInDb, duplicatePayments, capacityViolations: violation, peakRiderLoad, dueOutbox: due,
+      doubleAssignments: doubleAssignmentsInDb, duplicatePayments, capacityViolations: violation, invalidTransitions,
+      orphanedReservations, peakRiderLoad, dueOutbox: due,
       batchOffers, acceptedBatchOffers, overlappingBatches,
       batchAcceptanceRate: batchOffers ? acceptedBatchOffers / batchOffers : null,
       estimatedDistanceSavedKm: Number(estimatedDistanceSavedKm.toFixed(3)), estimatedDetourKm: Number(estimatedDetourKm.toFixed(3)),
@@ -278,6 +294,7 @@ console.log(JSON.stringify({
   durationSeconds: Math.round((performance.now() - started) / 100) / 10, latencyMs: percentiles
 }, null, 2));
 if (delivered.size !== orderCount || duplicateOrders || doubleAssignments || capacityViolations || database &&
-    (database.delivered !== orderCount || database.doubleAssignments || database.capacityViolations || database.duplicatePayments)) {
+    (database.delivered !== orderCount || database.doubleAssignments || database.capacityViolations || database.duplicatePayments
+      || database.invalidTransitions || database.orphanedReservations)) {
   process.exitCode = 1;
 }

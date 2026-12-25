@@ -1,5 +1,7 @@
 # API contracts
 
+The [smoke client](scripts/smoke.mjs) exercises these contracts, checks error envelopes and verifies a reconnect snapshot. Its optional overdue-order check requires private database access and modifies only its own synthetic fixture. The [live record](LIVE_VERIFICATION.md) tracks public verification.
+
 All JSON requests use `Content-Type: application/json`. Identifiers in paths and order bodies are UUIDs. Set `Authorization: Bearer TOKEN` for authenticated endpoints. Coordinates are decimal degrees with latitude from −85.05112878 through +85.05112878, Redis GEO's supported range, and longitude from −180 through +180. Amounts are positive integer minor currency units. Time fields in API responses are UTC ISO-8601.
 
 | Method and path | Auth | Request and success |

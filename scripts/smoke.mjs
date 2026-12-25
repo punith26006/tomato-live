@@ -6,6 +6,10 @@ const base = new URL(process.env.TOMATO_URL ?? 'http://localhost:3000');
 const webhookSecret = process.env.WEBHOOK_SECRET;
 if (!webhookSecret) throw new Error('Set WEBHOOK_SECRET for the target sandbox');
 const coordinates = { lat: Number(process.env.TOMATO_SMOKE_LAT ?? 21.51), lng: 78.48 };
+const requireNativeAi = process.env.TOMATO_SMOKE_NATIVE_AI === '1';
+const verifyOps = process.env.TOMATO_SMOKE_VERIFY_OPS === '1';
+const adminPassword = process.env.TOMATO_SMOKE_ADMIN_PASSWORD;
+if (verifyOps && !process.env.DATABASE_URL) throw new Error('Ops smoke requires private database access for its synthetic fixture');
 
 async function call(path, { actor, body, headers, method = body === undefined ? 'GET' : 'POST', status = 200 } = {}) {
   const response = await fetch(new URL(path, base), {
@@ -18,8 +22,17 @@ async function call(path, { actor, body, headers, method = body === undefined ? 
     },
     signal: AbortSignal.timeout(10_000)
   });
-  assert.equal(response.status, status, `${method} returned unexpected status`);
-  return response.json();
+  const route = path.replace(/[a-f0-9-]{36}/gi, ':id');
+  assert.equal(response.status, status, `${method} ${route} returned unexpected status`);
+  const result = await response.json();
+  if (status >= 400) {
+    assert.equal(typeof result.error?.code, 'string');
+    assert.equal(typeof result.error?.message, 'string');
+    const requestId = response.headers.get('x-request-id');
+    assert.ok(requestId);
+    assert.equal(result.error.request_id, requestId);
+  }
+  return result;
 }
 
 async function waitUntilReady() {
@@ -68,17 +81,17 @@ assert.ok(docs.ok);
 await docs.arrayBuffer();
 const actorEnvelope = await call('/api/eval/actors', {
   status: 201,
-  body: { customers: 1, restaurants: 1, riders: 1, near: coordinates, rider_capacity: 2 }
+  body: { customers: 2, restaurants: 1, riders: 1, near: coordinates, rider_capacity: 2 }
 });
 assert.deepEqual(Object.keys(actorEnvelope).sort(), ['customers', 'restaurants', 'riders']);
-const { customers: [customer], restaurants: [restaurant], riders: [rider] } = actorEnvelope;
-for (const actor of [customer, restaurant]) assert.deepEqual(Object.keys(actor).sort(), ['id', 'token']);
+const { customers: [customer, stranger], restaurants: [restaurant], riders: [rider] } = actorEnvelope;
+for (const actor of [customer, stranger, restaurant]) assert.deepEqual(Object.keys(actor).sort(), ['id', 'token']);
 assert.deepEqual(Object.keys(rider).sort(), ['capacity', 'id', 'token']);
 assert.equal(rider.capacity, 2);
 const riderPath = `/api/riders/${rider.id}`;
 await call(`${riderPath}/location`, { actor: rider, body: coordinates });
 const idempotency = { 'Idempotency-Key': randomUUID() };
-const body = { restaurant_id: restaurant.id, total: 500, dropoff: { lat: 21.512, lng: 78.483 } };
+const body = { restaurant_id: restaurant.id, total: 500, dropoff: { lat: coordinates.lat + 0.002, lng: 78.483 } };
 const order = await call('/api/orders', { actor: customer, body, headers: idempotency, status: 201 });
 assert.equal(order.status, 'PLACED');
 assert.equal(order.total, 500);
@@ -86,10 +99,57 @@ assert.match(order.id, /^[a-f0-9-]{36}$/i);
 assert.equal((await call('/api/orders', { actor: customer, body, headers: idempotency })).id, order.id);
 const orderPath = `/api/orders/${order.id}`;
 const change = (actor, state) => call(`${orderPath}/status`, { actor, body: { status: state } });
+await call(orderPath, { status: 401 });
+await call(orderPath, { headers: { Authorization: 'Bearer invalid' }, status: 401 });
+await call(orderPath, { actor: stranger, status: 404 });
+await call(`${orderPath}/track`, { actor: stranger, status: 404 });
+assert.equal((await call(orderPath, { actor: customer })).total, 500);
+await call(orderPath, { actor: restaurant });
+if (adminPassword) {
+  const admin = await call('/api/auth/admin', { body: { password: adminPassword } });
+  assert.equal(typeof admin.token, 'string');
+  await call(orderPath, { actor: admin });
+}
+assert.equal((await call(`${orderPath}/status`, {
+  actor: restaurant, body: { status: 'READY' }, status: 409
+})).error.code, 'INVALID_TRANSITION');
+assert.equal((await call(`${orderPath}/status`, {
+  actor: restaurant, body: { status: 'ACCEPTED' }, status: 409
+})).error.code, 'PAYMENT_REQUIRED');
+if (verifyOps) {
+  const { PrismaClient } = await import('@prisma/client');
+  const db = new PrismaClient();
+  const fixture = { id: order.id, customerId: customer.id, restaurantId: restaurant.id, status: 'PLACED', paidAt: null };
+  const prior = new Date(order.promised_at);
+  try {
+    const past = new Date(Date.now() - 60_000);
+    const edited = await db.order.updateMany({ where: fixture, data: { promisedAt: past } });
+    assert.equal(edited.count, 1, 'The private database must contain the order this smoke just created');
+    try {
+      const result = await call('/api/support/ask', {
+        actor: customer, body: { order_id: order.id, question: 'Why is my order late?' }
+      });
+      assert.equal(result.status, 'PLACED');
+      assert.equal(result.delay_reason, 'PAYMENT_PENDING');
+      assert.equal(result.facts.get_delay_reason.late, true);
+      assert.equal(result.facts.get_delay_reason.reason, 'PAYMENT_PENDING');
+      assert.equal(result.eta_minutes, null);
+      if (requireNativeAi) assert.equal(result.mode, 'llm_tools');
+      console.log(`Ops delay classification: ${result.delay_reason}, mode: ${result.mode}`);
+    } finally {
+      const restored = await db.order.updateMany({ where: { ...fixture, promisedAt: past }, data: { promisedAt: prior } });
+      assert.equal(restored.count, 1, 'Could not restore the synthetic order delivery promise');
+    }
+  } finally {
+    await db.$disconnect();
+  }
+}
+await call(`${riderPath}/location`, { actor: rider, body: { lat: 100, lng: 0 }, status: 400 });
 const raw = JSON.stringify({ id: randomUUID(), type: 'payment.succeeded', data: { order_id: order.id, amount: order.total } });
 const time = Math.floor(Date.now() / 1_000);
 const signature = createHmac('sha256', webhookSecret).update(`${time}.${raw}`).digest('hex');
 const event = { body: raw, headers: { 'X-Signature': `t=${time},v1=${signature}` } };
+assert.equal((await call('/api/payments/webhook', { ...event, body: raw + ' ', status: 401 })).error.code, 'INVALID_SIGNATURE');
 assert.equal((await call('/api/payments/webhook', event)).duplicate, false);
 assert.equal((await call('/api/payments/webhook', event)).duplicate, true);
 await change(restaurant, 'ACCEPTED');
@@ -106,8 +166,9 @@ while (!offer && Date.now() < offerDeadline) {
 assert.ok(offer, 'Worker did not create a matching offer');
 assert.deepEqual(Object.keys(offer).sort(), ['offer_id', 'order_id']);
 await call(`${riderPath}/offers/${offer.offer_id}/accept`, { actor: rider, method: 'POST' });
+assert.equal((await call(orderPath, { actor: rider })).rider_id, rider.id);
 const stream = await fetch(new URL(`${orderPath}/track`, base), {
-  headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(20_000)
+  headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(35_000)
 });
 assert.match(stream.headers.get('content-type') ?? '', /text\/event-stream/);
 const updates = frames(stream);
@@ -119,7 +180,7 @@ async function nextMatching(predicate) {
   }
 }
 try {
-  await nextMatching((value) => value.rider_id === rider.id);
+  const first = await nextMatching((value) => value.rider_id === rider.id && value.rider_location);
   if (process.env.TOMATO_SMOKE_HEARTBEAT === '1') {
     await nextMatching((value) => value.heartbeat === true);
     console.log('SSE heartbeat received');
@@ -131,19 +192,39 @@ try {
   const target = await call(`${riderPath}/location`, { actor: rider, body: moved });
   const { value: movement, at } = await delivered;
   assert.equal(movement.rider_location.seen_at, target.seen_at);
-  assert.ok(movement.eta_minutes > 0);
+  assert.ok(movement.eta_minutes > first.eta_minutes);
   console.log(`GPS request to matching SSE frame: ${Math.round(at - start)} ms`);
   await change(rider, 'PICKED_UP');
-  await nextMatching((value) => value.status === 'PICKED_UP');
+  const pickedUp = await nextMatching((value) => value.status === 'PICKED_UP');
+  const where = await call('/api/support/ask', { actor: customer, body: { order_id: order.id, question: 'Where is my order?' } });
+  assert.equal(where.status, 'PICKED_UP');
+  assert.equal(where.eta_minutes, pickedUp.eta_minutes);
+  assert.equal(where.facts.get_rider_location.location.seen_at, target.seen_at);
+  if (requireNativeAi) assert.equal(where.mode, 'llm_tools');
+  console.log(`Location support mode: ${where.mode}`);
   await change(rider, 'DELIVERED');
   assert.equal((await nextMatching((value) => value.status === 'DELIVERED')).eta_minutes, 0);
 } finally {
   await updates.return();
 }
-for (const question of ['Where is my order?', 'Why is my order late?']) {
-  const support = await call('/api/support/ask', { actor: customer, body: { order_id: order.id, question } });
-  assert.equal(support.status, 'DELIVERED');
-  if (process.env.TOMATO_SMOKE_NATIVE_AI === '1') assert.equal(support.mode, 'llm_tools');
-  console.log(`Support mode: ${support.mode}`);
+const reconnect = await fetch(new URL(`${orderPath}/track`, base), {
+  headers: { Authorization: `Bearer ${customer.token}` }, signal: AbortSignal.timeout(10_000)
+});
+assert.ok(reconnect.ok);
+const snapshots = frames(reconnect);
+try {
+  const { value } = await snapshots.next();
+  assert.equal(value?.status, 'DELIVERED');
+  assert.equal(value.eta_minutes, 0);
+} finally {
+  await snapshots.return();
 }
-console.log('Smoke passed: Swagger, paid delivery, retry, queued dispatch, SSE, and support.');
+const lateQuestion = { order_id: order.id, question: 'Why is my order late?' };
+await call('/api/support/ask', { actor: stranger, body: lateQuestion, status: 404 });
+const late = await call('/api/support/ask', { actor: customer, body: lateQuestion });
+assert.equal(late.status, 'DELIVERED');
+assert.equal(late.eta_minutes, 0);
+assert.equal(late.facts.get_delay_reason.reason, late.delay_reason);
+if (requireNativeAi) assert.equal(late.mode, 'llm_tools');
+console.log(`Delay support mode: ${late.mode}`);
+console.log('Smoke passed: Swagger, access, paid delivery, replay, dispatch, SSE reconnect and grounded support.');

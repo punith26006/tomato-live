@@ -6,6 +6,8 @@ Start with one paid order and follow the data. A customer creates it, a signed w
 
 Spend two minutes on that end-to-end flow, five on dispatch and expiry, four on GPS and SSE, three on payment and idempotency, three on support grounding, and three on test evidence and deployment trade-offs. Keep a paid order, an expired-offer case and the source for `atomic`, `lockOrder` and `storePing` ready to point to. If asked about capacity, give the measured workload and the repeated transaction timeouts along with the completed runs. [Recorded results](BENCHMARKS.md)
 
+For a mock interview, trace the database write that happens on READY, then explain what would break if the worker published before that transaction committed. Next trace two accepts on different orders competing for one rider's final slot. Show the expiry predicate and describe how SSE obtains a fresh snapshot after reconnect. Finally, compare `grounded_fallback` with a provider-selected tool and explain why the local provider fixture and the live hosted result require separate evidence. Close by identifying which measurements the public host must still reproduce. [Day 5 evidence](DAY_5.md)
+
 ## Read the source in this order
 
 1. [API entry points](src/app.ts), [DTOs](src/contracts.ts), and [contracts](CONTRACTS.md). Identify which actor signs in or holds an issued JWT and which actor may perform each operation.

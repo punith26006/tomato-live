@@ -93,6 +93,7 @@ export class AiProvider {
           selected.add(call.name);
         }
         if (!selected.size) throw new Error('missing tool call');
+        log.info({ provider: mode, model, selectedTools: [...selected] }, 'Support provider selected validated tools');
         return [...selected];
       }
     } catch (error) {

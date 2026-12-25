@@ -1,7 +1,7 @@
 # Competition submission draft
 
 - **GitHub** · [punith26006/tomato-live](https://github.com/punith26006/tomato-live)
-- **Live URL** · Pending December 25 deployment and independent verification.
+- **Live URL** · Pending account eligibility, provisioning approval, and independent HTTPS verification. [Live status](LIVE_VERIFICATION.md)
 - **Deadline** · December 27, 2026 at 11:59 PM IST. Keep the submitted endpoint online through January 31, 2027.
 
 ## Three-line description

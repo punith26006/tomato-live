@@ -1,5 +1,9 @@
 # Local benchmarks
 
+## Day 5 verification rehearsal
+
+The 8-rider, 12-order run exercised the added timeline and reservation checks against real PostgreSQL and Redis. It delivered 12/12 in 12.9 seconds. PostgreSQL recorded zero double assignments, capacity violations, duplicate applied payments, invalid lifecycle histories, orphaned reservations and due outbox rows. Peak rider workload was two. The independent one-order HTTP smoke recorded 16 ms GPS-to-SSE and verified reconnect. The public 100-rider workload is pending approved hosting. [Live verification](LIVE_VERIFICATION.md)
+
 ## Day 4 constrained release audit
 
 December 24, 2026. The production stack included Caddy, NestJS, PostgreSQL 16, Redis 7.4 and two BullMQ workers. Each comparison used fresh synthetic orders and separate volumes. The target was 100 moving riders, one GPS update every five seconds per rider, 300 order starts over 120 seconds, and rider capacity two. The concentrated stress case used the same riders and 300 starts over 30 seconds. The offer-poll loop initially targeted 400 ms between iterations. The Redis admission limits stayed enabled across the flag comparisons to preserve the production contract. `Off` means both dispatch bonuses are off.
