@@ -74,6 +74,8 @@ Use [DEPLOYMENT.md](DEPLOYMENT.md) and `docker-compose.prod.yml` for the API, wo
 
 The public URL and Swagger link are pending provisioning. The [Day 5 preflight](DAY_5.md) records account access, pricing and requirement status. The [live verification checklist](LIVE_VERIFICATION.md) records the public gates.
 
+For a small host, use the shared CPU profile in the runbook and qualify it with two flags-off evaluator runs. The [timeout measurements](BENCHMARKS.md#day-5-transaction-timeout-investigation) show how fixed CPU quotas can fill the API's transaction pool.
+
 `/health/live` checks the process. `/health/dependencies` checks PostgreSQL, Redis and the outbox trigger migration. `/health/worker` checks the recent worker pulse, and `/health/ready` requires both. `/metrics` is admin-only and blocked by the supplied public proxy.
 
 ### Configure Gemini Free Tier

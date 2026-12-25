@@ -1,5 +1,7 @@
 # Tomato Live architecture
 
+PostgreSQL order mutations read the order under `FOR UPDATE`. The locking query returns the row used for the state and ownership checks, so the transaction can skip a second read. The database transaction log distinguishes acquisition failures from failures after the callback starts. The published acceptance, expiry and capacity rules stay the same. [Transaction helper](src/common.ts) · [Operating evidence](BENCHMARKS.md#day-5-transaction-timeout-investigation)
+
 ```mermaid
 flowchart LR
     Client[Customers, restaurants, riders] --> API[NestJS API]

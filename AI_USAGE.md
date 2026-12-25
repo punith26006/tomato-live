@@ -1,5 +1,7 @@
 # AI usage
 
+On December 25 Codex compared shared and fractional CPU profiles, traced Prisma transaction acquisition failures, and reduced redundant order reads under PostgreSQL locks. Codex also rehearsed the evaluator client against disposable local data. Genuine Gemini execution remains pending a replacement Free Tier key, and the provider-mock and fallback results are recorded separately. [Timing investigation](BENCHMARKS.md#day-5-transaction-timeout-investigation) · [Preflight](DAY_5.md)
+
 On Day 4 Codex reviewed evaluator contracts and concurrency, ran local and CI checks, added production release and recovery checks, and drafted the source-grounded interview guide. Hosted provider evidence is recorded separately from test fixtures and deterministic support.
 
 On Day 3 Codex implemented and reviewed route search, workload checks, surge ranking, the dispatch relay integration, regression fixtures, and benchmark instrumentation. For the walkthrough, trace a second-order offer through the locked capacity check, then explain how the surge score changes which order enters the dispatch queue first.

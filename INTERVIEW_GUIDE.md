@@ -8,6 +8,8 @@ Spend two minutes on that end-to-end flow, five on dispatch and expiry, four on 
 
 For a mock interview, trace the database write that happens on READY, then explain what would break if the worker published before that transaction committed. Next trace two accepts on different orders competing for one rider's final slot. Show the expiry predicate and describe how SSE obtains a fresh snapshot after reconnect. Finally, compare `grounded_fallback` with a provider-selected tool and explain why the local provider fixture and the live hosted result require separate evidence. Close by identifying which measurements the public host must still reproduce. [Day 5 evidence](DAY_5.md)
 
+For a performance follow-up, explain that Prisma can time out waiting to acquire a transaction before the callback runs. In the reproduced capped burst, PostgreSQL still had server-wide connection headroom, but open transactions and locks occupied connections while the API CPU quota throttled its process. Show how `lockOrder` returns the row directly and how `atomic` reports the phase and limits retries. Use the shared-CPU results and the capped failure as separate observations. [Transaction probe results](BENCHMARKS.md#day-5-transaction-timeout-investigation)
+
 ## Read the source in this order
 
 1. [API entry points](src/app.ts), [DTOs](src/contracts.ts), and [contracts](CONTRACTS.md). Identify which actor signs in or holds an issued JWT and which actor may perform each operation.

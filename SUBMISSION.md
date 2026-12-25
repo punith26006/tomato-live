@@ -19,6 +19,6 @@ The backend includes route-aware batching, surge prioritization and rate limitin
 - [ ] Confirm README, architecture, environment example, safe demo instructions, feature status and AI usage log are available.
 - [ ] Verify the actual HTTPS URL in an incognito window and from an independent network. Verify certificate renewal and hosting through January 31.
 - [ ] Verify the exact routes, actor hook, offer envelope, payment fixture and headers, order fields, SSE contract, and approved AI tool names.
-- [ ] Run the official live simulator, inspect database invariants, verify hosted tool calls and reproduce each bonus before claiming it.
+- [ ] Complete two official live simulator runs with dispatch flags off. Inspect database invariants and timeout logs for each. Verify hosted tool calls. Exercise batching and surge separately and together before claiming live bonus results.
 - [ ] Review the [walkthrough](INTERVIEW_GUIDE.md), explain the shipped code in your own words, and complete the solo-work attestation yourself.
 - [ ] Recheck both links and the three-line description. The official form locks links after submission. Submit before the deadline.

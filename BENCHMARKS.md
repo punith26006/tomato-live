@@ -4,6 +4,40 @@
 
 The 8-rider, 12-order run exercised the added timeline and reservation checks against real PostgreSQL and Redis. It delivered 12/12 in 12.9 seconds. PostgreSQL recorded zero double assignments, capacity violations, duplicate applied payments, invalid lifecycle histories, orphaned reservations and due outbox rows. Peak rider workload was two. The independent one-order HTTP smoke recorded 16 ms GPS-to-SSE and verified reconnect. The public 100-rider workload is pending approved hosting. [Live verification](LIVE_VERIFICATION.md)
 
+### Day 5 transaction timeout investigation
+
+The diagnostic repeated the flags-off scenario in production Compose on Docker Desktop AMD64. Each case used fresh PostgreSQL and Redis volumes, two workers at concurrency six, eight Prisma connections per process and the same 1,488 MiB total container memory caps as Day 4. A separate Linux client sent 100 riders and 300 orders through Caddy. The shared profile gave all services the same two logical CPUs. The fractional profile also imposed API 0.57, PostgreSQL 0.60, Redis 0.18, Caddy 0.08 and 0.28 per worker in vCPU quotas. The burst kept the rider count and shortened order scheduling to 30 seconds.
+
+| Profile before the optimization | Deliveries | Elapsed | Create p95 | Peak used memory | Peak PG sessions | Peak sampled lock waits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared two CPU, 120 s window | 300/300 | 129.3 s | 246.9 ms | 346.4 MiB | 19 | 1 |
+| Shared two CPU, 30 s burst | 300/300 | 50.7 s | 3,378.3 ms | 367.9 MiB | 26 | 11 |
+| Fractional caps, 120 s window | 300/300 | 130.7 s | 886.3 ms | 383.3 MiB | 24 | 1 |
+| Fractional caps, 30 s burst | Aborted on status HTTP 503 after 48 successful accept responses | — | — | 361.6 MiB | 26 | 11 |
+
+Every completed row had zero PostgreSQL assignment, capacity, duplicate-payment, lifecycle and orphaned-reservation violations and zero due outbox rows at the snapshot. In the fractional 120-second run, the API cgroup was throttled in 1,000 of 1,433 quota periods near the end. The corresponding PostgreSQL counter was 86 of 1,412. The first capped burst generated 130 `P2028` acquisition attempts before callback entry, each taking 2,001–2,179 ms. Two attempts exhausted retries and surfaced as HTTP 503. PostgreSQL reached 26 of its 40 permitted sessions, with up to 23 transactions open and 11 sessions waiting on locks in sampled snapshots.
+
+The same capped burst failed again. It logged 119 acquisition timeouts at 2,002–2,165 ms, and nine responses were HTTP 503. Per-client PostgreSQL samples showed the API using **all eight connections in open transactions** while the server reached only **22 of 40 sessions**. The longest open transaction sampled was 677 ms. All recorded `P2028` errors in both reproductions occurred before callback entry. Neither run logged a `P2024` or callback expiration. CPU throttling and burst contention can fill the API's per-process transaction pool while PostgreSQL retains server-wide connection headroom. The samples include lock waits, but those waits did not cause a timeout in the shared-CPU burst. Memory stayed below its caps and both dispatch bonuses were off. The old Day 4 logs lack equivalent per-process data, so the precise cause of every historical failure remains unknown.
+
+The follow-up removes one SQL round trip from each locked order read and one from each successful first creation. The original idempotency lookup still handles concurrent duplicates. It also logs the phase and retry decision for `P2028` and `P2024` without raw database errors. The acquisition and execution deadlines remain two and five seconds.
+
+| Candidate · shared two CPUs, flags off | First run | Fresh repeat |
+| --- | ---: | ---: |
+| Delivered / requested | 300/300 | 300/300 |
+| Elapsed | 129.5 s | 129.2 s |
+| Transaction timeouts / database 503s | 0 / 0 | 0 / 0 |
+| Create p50 / p95 / p99 | 46.1 / 497.5 / 980.5 ms | 27.1 / 111.5 / 233.2 ms |
+| GPS p95 | 257.2 ms | 80.9 ms |
+| Accept p95 | 597.5 ms | 166.6 ms |
+| READY to offer creation p95 | 355 ms | 127 ms |
+| READY to assignment p95 | 1,503 ms | 623 ms |
+| Matching GPS-to-SSE p95 | 230.2 ms (9) | 55.8 ms (9) |
+| CPU sampled average / peak | 142.7% / 209% | 128.1% / 161.7% |
+| Sampled peak container memory / PostgreSQL sessions | 354.8 MiB / 20 | 316.4 MiB / 16 |
+| Duplicate assignment / capacity / payment / invalid transitions / orphan reservations / due outbox | 0 / 0 / 0 / 0 / 0 / 0 | 0 / 0 / 0 / 0 / 0 / 0 |
+
+The first candidate run overlapped part of the second capped burst on different logical CPUs on the same Docker Desktop VM. The fresh repeat did not overlap a load run. Tail latency varied across trials, so the samples establish two valid completions and do not isolate the size of the optimization effect. Keep the shared CPU profile and both dispatch flags off for the first approved live evaluation. Local tests cannot validate the EC2 CPU-credit baseline or certificate path on the retained public address.
+
 ## Day 4 constrained release audit
 
 December 24, 2026. The production stack included Caddy, NestJS, PostgreSQL 16, Redis 7.4 and two BullMQ workers. Each comparison used fresh synthetic orders and separate volumes. The target was 100 moving riders, one GPS update every five seconds per rider, 300 order starts over 120 seconds, and rider capacity two. The concentrated stress case used the same riders and 300 starts over 30 seconds. The offer-poll loop initially targeted 400 ms between iterations. The Redis admission limits stayed enabled across the flag comparisons to preserve the production contract. `Off` means both dispatch bonuses are off.

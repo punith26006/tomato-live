@@ -118,11 +118,11 @@ compose exec -T proxy caddy reload --config /etc/caddy/Caddyfile --force
 
 ## Bonus rollout
 
-Start the December 25 release with one worker and both bonus flags off. After the baseline smoke, use `compose up -d --no-build --scale worker=2 worker` for the approved two-worker check. Use the same feature settings on every worker. Qualify the host with all 300 orders delivered, zero duplicate assignments, capacity violations or duplicate applied payments, and a draining outbox. Check errors and latency against the lab evidence and observe host memory, CPU credits, swap and worker health. Revert the flags if the host cannot sustain the evaluator workload. The bonus migration is additive and must run before the release starts.
+Start the release with one worker and both bonus flags off. After the baseline smoke, use `compose up -d --no-build --scale worker=2 worker` for the approved two-worker check. Use the same feature settings on every worker. Qualify the host with two separate 300-order runs, zero unresolved timeouts, zero duplicate assignments, capacity violations or duplicate applied payments, and a draining outbox. Observe host memory, CPU credits, swap and worker health. Exercise batching alone, surge alone and both flags together after the baseline passes. Keep flags off if a configuration threatens mandatory behavior. The bonus migration is additive and must run before the release starts.
 
 ### 2 GiB trial settings
 
-These are the resource settings used for the final two-core lab profile. On EC2 the two vCPUs are shared by the whole host. Per-container fractions that added up to two CPUs produced timeouts in the lab.
+These are the resource settings used for the shared two-core lab profile. On EC2 the two vCPUs are shared by the whole host. Fixed fractions throttled the API and filled its eight-connection transaction pool during a burst. The deployment profile gives each container access to shared host CPU time while retaining memory limits. [Timeout measurements](BENCHMARKS.md#day-5-transaction-timeout-investigation)
 
 ```dotenv
 API_MEMORY_LIMIT=352m
