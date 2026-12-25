@@ -1,5 +1,5 @@
 import { HttpException, Injectable, OnModuleDestroy } from '@nestjs/common';
-import { Prisma, PrismaClient } from '@prisma/client';
+import { Order, Prisma, PrismaClient } from '@prisma/client';
 import Redis from 'ioredis';
 import pino from 'pino';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -94,10 +94,11 @@ export class Cache extends Redis implements OnModuleDestroy {
 
 export async function atomic<T>(db: Database, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    let entered = false;
+    const startedAt = performance.now();
+    let acquiredAt: number | undefined;
     try {
       return await db.$transaction((tx) => {
-        entered = true;
+        acquiredAt = performance.now();
         return work(tx);
       }, {
         isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
@@ -105,9 +106,19 @@ export async function atomic<T>(db: Database, work: (tx: Prisma.TransactionClien
         timeout: 5_000
       });
     } catch (error) {
-      const retryable = error instanceof Prisma.PrismaClientKnownRequestError
-        && (error.code === 'P2034' || (error.code === 'P2028' && !entered)
-          || (error.code === 'P2010' && ['40P01', '40001'].includes(String(error.meta?.code))));
+      const known = error instanceof Prisma.PrismaClientKnownRequestError ? error : undefined;
+      const code = known?.code;
+      const retryable = code === 'P2034' || (code === 'P2028' && acquiredAt === undefined)
+        || (code === 'P2010' && ['40P01', '40001'].includes(String(known?.meta?.code)));
+      if (code === 'P2028' || code === 'P2024') {
+        log.warn({
+          code,
+          phase: acquiredAt === undefined ? 'before_callback' : 'after_callback_started',
+          elapsedMs: Math.round(performance.now() - startedAt),
+          acquireMs: acquiredAt === undefined ? undefined : Math.round(acquiredAt - startedAt),
+          retrying: retryable && attempt < 2
+        }, 'Database transaction timed out');
+      }
       if (!retryable || attempt >= 2) throw error;
       await sleep(15 * 2 ** attempt + Math.random() * 10);
     }
@@ -120,9 +131,9 @@ export async function dbNow(tx: Prisma.TransactionClient): Promise<Date> {
 }
 
 export async function lockOrder(tx: Prisma.TransactionClient, id: string) {
-  const [row] = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "Order" WHERE id = ${id}::uuid FOR UPDATE`;
+  const [row] = await tx.$queryRaw<Order[]>`SELECT * FROM "Order" WHERE id = ${id}::uuid FOR UPDATE`;
   if (!row) throw new ApiError(404, 'ORDER_NOT_FOUND', 'Order not found');
-  return tx.order.findUniqueOrThrow({ where: { id } });
+  return row;
 }
 
 export async function lockRider(tx: Prisma.TransactionClient, id: string) {

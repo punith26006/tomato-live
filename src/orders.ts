@@ -75,7 +75,7 @@ export class OrdersService {
 
     return atomic(this.db, async (tx) => {
       const now = await dbNow(tx);
-      const { count } = await tx.order.createMany({
+      const [created] = await tx.order.createManyAndReturn({
         skipDuplicates: true,
         data: {
           id: randomUUID(), customerId: actor.sub, restaurantId: input.restaurant_id, idempotencyKey: key,
@@ -84,12 +84,12 @@ export class OrdersService {
           promisedAt: new Date(now.getTime() + 45 * 60_000)
         }
       });
-      const order = await tx.order.findUniqueOrThrow({
+      const order = created ?? await tx.order.findUniqueOrThrow({
         where: { customerId_idempotencyKey: { customerId: actor.sub, idempotencyKey: key } }
       });
       if (order.requestHash !== requestHash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'Key was used with different order details');
-      if (count) await timeline(tx, order, 'STATUS_CHANGED', now, actor.sub);
-      return { created: count === 1, order: orderResponse(order) };
+      if (created) await timeline(tx, order, 'STATUS_CHANGED', now, actor.sub);
+      return { created: Boolean(created), order: orderResponse(order) };
     });
   }
 
